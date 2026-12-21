@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="./.github/assets/banner.webp" alt="meDesign Studio Banner" width="100%" />
+  <img src="./.github/assets/banner.webp" alt="meInter Studio Banner" width="100%" />
 </p>
 <div align="center">
-  <img src="./.github/assets/icon.png" alt="meDesign Studio Icon" width="84" height="84" />
-  <h1>meDesign Studio</h1>
+  <img src="./.github/assets/icon.png" alt="meInter Studio Icon" width="84" height="84" />
+  <h1>meInter Studio</h1>
   <p><strong>Desktop Publishing, Editorial Layout & Print Pre-flight</strong></p>
   <p>ออกแบบ UI/UX Prototyping, ระบบ Design System และจัดวางหน้ากระดาษสิ่งพิมพ์</p>
   <p>
-    [![Status](https://img.shields.io/badge/Status-Preview%20Shell%20v1.0.0-f59e0b?style=for-the-badge)](https://meapps.vercel.app/medesign/)
-    <a href="https://meapps.vercel.app/medesign/"><img src="https://img.shields.io/badge/Web%20Studio-Open%20App-6366f1?style=for-the-badge&logo=vercel&logoColor=white" alt="Web Studio" /></a>
+    [![Status](https://img.shields.io/badge/Status-Active%20v1.0.0-10b981?style=for-the-badge)](https://meapps.vercel.app/meinter/)
+    <a href="https://meapps.vercel.app/meinter/"><img src="https://img.shields.io/badge/Web%20Studio-Open%20App-6366f1?style=for-the-badge&logo=vercel&logoColor=white" alt="Web Studio" /></a>
     <a href="https://github.com/methastrategy/meApps"><img src="https://img.shields.io/badge/Portal-methastrategy%2FmeCraft-0f172a?style=for-the-badge&logo=github" alt="Portal" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-eab308?style=for-the-badge" alt="MIT License" /></a>
   </p>
@@ -37,7 +37,7 @@ Grid-based page layout for magazines, multi-page posters, brochures, and CMYK pr
 
 - **Supported Formats:** `INDD` · `IDML` · `PDF/X` · `EPS` · `SVG`
 - **Privacy Standard:** 100% In-Device RAM Execution — zero cloud uploads, zero telemetry.
-- **Source repository:** [meDesign](https://github.com/methastrategy/meDesign).
+- **Source repository:** [meInter (`methastrategy/meDesign`)](https://github.com/methastrategy/meDesign).
 
 ---
 

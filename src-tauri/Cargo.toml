@@ -1,5 +1,5 @@
 [package]
-name = "medesign"
+name = "meinter"
 version = "1.0.0"
 description = "meInter — UI/UX Prototyping & Design Systems"
 authors = ["Metha Triparpanchit"]
@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.90"
 
 [lib]
-name = "medesign_lib"
+name = "meinter_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
