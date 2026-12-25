@@ -15,7 +15,7 @@ const APPS_15 = [
   'meaudio',
   'mecraft-launcher',
   'medeck',
-  'medesign',
+  'meinter',
   'medocs',
   'medrop',
   'mefilm',

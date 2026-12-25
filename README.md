@@ -4,61 +4,69 @@
 <div align="center">
   <img src="./.github/assets/icon.png" alt="meInter Studio Icon" width="84" height="84" />
   <h1>meInter Studio</h1>
-  <p><strong>Desktop Publishing, Editorial Layout & Print Pre-flight</strong></p>
-  <p>ออกแบบ UI/UX Prototyping, ระบบ Design System และจัดวางหน้ากระดาษสิ่งพิมพ์</p>
+  <p><strong>UI/UX Prototyping, Design Systems &amp; Code Export</strong></p>
+  <p>ออกแบบ UI/UX Prototyping, ระบบ Design System, Multi-Page, Component Master/Instance และส่งออกโค้ดในเครื่อง 100%</p>
   <p>
-    [![Status](https://img.shields.io/badge/Status-Active%20v1.0.0-10b981?style=for-the-badge)](https://meapps.vercel.app/meinter/)
-    <a href="https://meapps.vercel.app/meinter/"><img src="https://img.shields.io/badge/Web%20Studio-Open%20App-6366f1?style=for-the-badge&logo=vercel&logoColor=white" alt="Web Studio" /></a>
-    <a href="https://github.com/methastrategy/meApps"><img src="https://img.shields.io/badge/Portal-methastrategy%2FmeCraft-0f172a?style=for-the-badge&logo=github" alt="Portal" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-eab308?style=for-the-badge" alt="MIT License" /></a>
+    <a href="https://meapps.vercel.app/meinter/"><img src="https://img.shields.io/badge/Status-v1.1.0-a3e635?style=for-the-badge&labelColor=111215" alt="Status v1.1.0" /></a>
+    <a href="https://meapps.vercel.app/meinter/"><img src="https://img.shields.io/badge/Web%20Studio-Open%20App-e4e4e7?style=for-the-badge&labelColor=111215" alt="Web Studio" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-a1a1aa?style=for-the-badge&labelColor=111215" alt="MIT License" /></a>
   </p>
 </div>
 
 > [!NOTE]
-> **Preview Shell:** Currently a UI/UX workbench built on `@mecraft/studio-shell` and `@mecraft/ui-tokens`. Standalone Windows installers are not yet published for this preview studio.
+> **Frameless Darkroom Shell:** Built with Neutral Darkroom surfaces, **Chalk Monochrome (`#e4e4e7`)** chrome, and **Electric Lime (`#a3e635`)** precision selection guides — matching `meIDE` and `meAnima Studio` with a native frameless window (`decorations: false`) on desktop and an auto-scaled `1920x1080` virtual desktop monitor on the web.
 
 ---
 
-## 📌 Overview
+## Overview
 
-Grid-based page layout for magazines, multi-page posters, brochures, and CMYK print PDF export.
+Vector UI/UX prototyping workbench powered by a **Rust + WebAssembly (`meinter-core` / `meinter-render`)** engine featuring Taffy Auto-Layout, WebGPU/WebGL2 SDF rendering, hybrid Thai/Latin typography (`IBM Plex Sans Thai` + `Plus Jakarta Sans`), and clean code export.
 
-จัดวางหน้าบนกริดสำหรับนิตยสาร, โปสเตอร์หลายหน้า, โบรชัวร์ และส่งออก PDF สี CMYK
+### Capabilities
 
-### ✨ Capabilities
-
-| English | ภาษาไทย |
+| Area | Details |
 | :--- | :--- |
-| 12-Column Modular Editorial Grid Engine | จัดเลย์เอาต์สิ่งพิมพ์บน Modular Grid 12 คอลัมน์ |
-| CMYK FOGRA39 & Swatch Color Profiles | โปรไฟล์สีมาตรฐานงานพิมพ์ CMYK FOGRA39 |
-| Master Pages & Linked Flow Text Frames | ระบบ Master Pages และเฟรมข้อความเชื่อมต่อกัน |
-| Print Bleed, Margins & Slug Management | คุมระยะตัดตก Bleed และขอบกระดาษพิมพ์ |
-| Standards-Compliant PDF/X-1a Publishing | ส่งออกไฟล์งานพิมพ์มาตรฐานสากล PDF/X-1a |
+| **Home Startup View** | Template launcher (`Mobile 390×844`, `Desktop 1440×900`, `Component Card`, `Design System Sheet`), recent local documents, and drag-and-drop import |
+| **Multi-Page Schema (`v1.1`)** | Create, rename, switch, and delete pages; automatic lossless upgrade from legacy `.meinter` `v1.0` files |
+| **Components & Overrides** | Convert any Frame to a Component Master, instantiate across pages, edit Master to sync live, keep local overrides, or detach |
+| **Image Layers** | Insert PNG/JPG/WebP via tool (`I`) or drag-and-drop with `cover`/`contain`/`fill` fit, radius clipping, alt text, and embedded safe asset storage |
+| **Auto-Layout & Design Tokens** | Flexbox row/col, gap, padding, align/justify, hug/fill/fixed sizing, live `$token` bindings (`color`, `spacing`, `radius`, `fontSize`) |
+| **Power-User Workbench** | `Ctrl+K` Command Palette, `Shift+1` Zoom to Fit, `Shift+2` Zoom to Selection, Artboard presets, full-edge dock resizers |
+| **Export Pipeline** | `SVG`, `PNG (1x/2x/3x)`, standalone `HTML + CSS` with `:root` token vars, `Tailwind` markup, and CSS Tokens copy |
 
-- **Supported Formats:** `INDD` · `IDML` · `PDF/X` · `EPS` · `SVG`
+- **Supported Formats:** `.meinter` (`v1.0` & `v1.1`) · `.json` · `SVG` · `PNG` · `HTML + CSS` · `Tailwind`
 - **Privacy Standard:** 100% In-Device RAM Execution — zero cloud uploads, zero telemetry.
-- **Source repository:** [meInter (`methastrategy/meDesign`)](https://github.com/methastrategy/meDesign).
 
 ---
 
-## 🛠️ Build & Development
+## Development & Verification
 
-This repository includes the shared workspace packages. Install dependencies from the repository root:
-
-```bash
-git clone https://github.com/methastrategy/meDesign.git
-cd meDesign
+```powershell
+# Install dependencies
 npm install
 
-# Run Web Dev Server
+# Web preview (1920x1080 virtual desktop stage on http://localhost:5184)
 npm run dev
 
-# Typecheck
+# Native frameless Tauri desktop live-reload (keeps Cargo artifacts off D:)
+npm run dev:live
+
+# Typecheck, unit tests, and production web bundle
 npm run typecheck
+npm test
+npm run build
+```
+
+### Rust / WASM Engine Tests
+
+```powershell
+$env:CARGO_TARGET_DIR = 'C:\.cargo-target'
+cargo test -p meinter-core -p meinter-render
+cargo check --target wasm32-unknown-unknown -p meinter-wasm
 ```
 
 ---
 
-## 📄 License
+## License
 
 Licensed under the **[MIT License](LICENSE)** — Copyright (c) 2026 Metha / methastrategy.

@@ -346,7 +346,7 @@ fn meinter_roundtrip_is_stable_and_loading_resets_history() {
     let mut engine = Engine::new();
     dispatch_json(&mut engine, r#"{"type":"CreateNode","node":{"id":"ข้อความ","kind":"Text","text":{"content":"ภาษาไทย + English","fontFamily":"IBM Plex Sans Thai","fontSize":18,"fontWeight":500,"lineHeight":1.4}}}"#).unwrap();
     let json = to_json(engine.document()).unwrap();
-    assert!(json.contains(r#""schemaVersion": "1.0""#));
+    assert!(json.contains(r#""schemaVersion": "1.1""#));
     assert!(json.contains("ภาษาไทย + English"));
     let saved = from_json(&json).unwrap();
     assert_eq!(engine.document(), &saved);
@@ -441,4 +441,214 @@ fn export_svg_html_and_tailwind_resolve_tokens_and_preserve_thai() {
     assert!(tw.contains("rounded-[14px]"));
     assert!(tw.contains("tracking-normal"));
     assert!(tw.contains("สวัสดี &lt;meInter&gt;"));
+}
+
+#[test]
+fn legacy_v1_0_upgrades_losslessly_to_v1_1() {
+    let legacy = r##"{
+      "schemaVersion": "1.0",
+      "rootId": "root",
+      "nodes": {
+        "root": { "id": "root", "kind": "Frame", "name": "Canvas", "width": 800, "height": 600, "children": ["box"] },
+        "box": { "id": "box", "kind": "Rect", "name": "Box", "x": 10, "y": 20, "width": 100, "height": 50, "fill": "#a3e635", "children": [] }
+      },
+      "tokens": {}
+    }"##;
+    let doc = from_json(legacy).unwrap();
+    assert_eq!(doc.schema_version, "1.1");
+    assert_eq!(doc.pages.len(), 1);
+    assert_eq!(doc.pages[0].id, "page-1");
+    assert_eq!(doc.pages[0].root_id, "root");
+    assert_eq!(doc.active_page_id, "page-1");
+    assert_eq!(doc.nodes["box"].props.fill, Some(TokenOr::Literal("#a3e635".into())));
+}
+
+#[test]
+fn multipage_create_rename_switch_and_delete() {
+    let mut engine = Engine::new();
+    create(&mut engine, None, sized("p1-rect", NodeKind::Rect, 40.0, 40.0));
+    engine
+        .dispatch(Command::CreatePage {
+            page_id: "page-2".into(),
+            name: "Checkout Flow".into(),
+        })
+        .unwrap();
+    assert_eq!(engine.document().active_page_id, "page-2");
+    assert_eq!(engine.document().root_id, "root-page-2");
+    create(&mut engine, None, sized("p2-rect", NodeKind::Rect, 80.0, 80.0));
+
+    let p2_layout = compute_layout(engine.document()).unwrap();
+    assert!(p2_layout.contains_key("p2-rect"));
+    assert!(!p2_layout.contains_key("p1-rect"));
+
+    engine
+        .dispatch(Command::RenamePage {
+            page_id: "page-2".into(),
+            name: "Billing".into(),
+        })
+        .unwrap();
+    assert_eq!(engine.document().pages[1].name, "Billing");
+
+    engine
+        .dispatch(Command::SetActivePage {
+            page_id: "page-1".into(),
+        })
+        .unwrap();
+    assert_eq!(engine.document().root_id, "root");
+
+    engine
+        .dispatch(Command::DeletePage {
+            page_id: "page-2".into(),
+        })
+        .unwrap();
+    assert_eq!(engine.document().pages.len(), 1);
+    assert!(!engine.document().nodes.contains_key("p2-rect"));
+    assert!(engine
+        .dispatch(Command::DeletePage {
+            page_id: "page-1".into(),
+        })
+        .is_err());
+}
+
+#[test]
+fn component_master_syncs_instances_preserves_overrides_and_detaches() {
+    let mut engine = Engine::new();
+    let mut card = sized("card", NodeKind::Frame, 240.0, 120.0);
+    card.props.fill = Some(TokenOr::Literal("#16171b".into()));
+    card.props.radius = Some(TokenOr::Literal(12.0));
+    create(&mut engine, None, card);
+
+    let mut label = sized("card-title", NodeKind::Text, 200.0, 30.0);
+    label.props.fill = Some(TokenOr::Literal("#e4e4e7".into()));
+    label.props.text = Some(crate::TextProps {
+        content: "Master Label".into(),
+        font_family: "IBM Plex Sans Thai".into(),
+        font_size: TokenOr::Literal(16.0),
+        font_weight: 600,
+        line_height: 1.4,
+    });
+    create(&mut engine, Some("card"), label);
+
+    engine
+        .dispatch(Command::CreateComponent {
+            node_id: "card".into(),
+        })
+        .unwrap();
+    engine
+        .dispatch(Command::InstantiateComponent {
+            component_id: "card".into(),
+            parent_id: None,
+            instance_id: "inst-1".into(),
+            x: 300.0,
+            y: 40.0,
+        })
+        .unwrap();
+    assert_eq!(engine.document().nodes["inst-1"].props.instance_of.as_deref(), Some("card"));
+    assert_eq!(engine.document().nodes["inst-1"].props.x, 300.0);
+
+    // Override label text on the instance.
+    engine
+        .dispatch(Command::UpdateProps {
+            node_id: "inst-1__card-title".into(),
+            patch: NodePatch {
+                text: Some(Some(crate::TextProps {
+                    content: "Custom Override".into(),
+                    font_family: "IBM Plex Sans Thai".into(),
+                    font_size: TokenOr::Literal(16.0),
+                    font_weight: 600,
+                    line_height: 1.4,
+                })),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+
+    // Update Master card fill + label fill; instance keeps override text & x position but inherits fill!
+    engine
+        .dispatch(Command::UpdateProps {
+            node_id: "card".into(),
+            patch: NodePatch {
+                fill: Some(Some(TokenOr::Literal("#22252c".into()))),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    engine
+        .dispatch(Command::UpdateProps {
+            node_id: "card-title".into(),
+            patch: NodePatch {
+                fill: Some(Some(TokenOr::Literal("#a3e635".into()))),
+                text: Some(Some(crate::TextProps {
+                    content: "Updated Master".into(),
+                    font_family: "IBM Plex Sans Thai".into(),
+                    font_size: TokenOr::Literal(16.0),
+                    font_weight: 600,
+                    line_height: 1.4,
+                })),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+
+    let inst = &engine.document().nodes["inst-1"];
+    assert_eq!(inst.props.x, 300.0);
+    assert_eq!(inst.props.fill, Some(TokenOr::Literal("#22252c".into())));
+    let inst_label = &engine.document().nodes["inst-1__card-title"];
+    assert_eq!(inst_label.props.fill, Some(TokenOr::Literal("#a3e635".into())));
+    assert_eq!(
+        inst_label.props.text.as_ref().unwrap().content,
+        "Custom Override"
+    );
+
+    // Detach instance severs the link cleanly.
+    engine
+        .dispatch(Command::DetachInstance {
+            node_id: "inst-1".into(),
+        })
+        .unwrap();
+    assert!(engine.document().nodes["inst-1"].props.instance_of.is_none());
+    assert!(engine.document().nodes["inst-1"].props.overrides.is_none());
+}
+
+#[test]
+fn image_layer_validates_assets_and_exports_svg_html_tailwind() {
+    let mut engine = Engine::new();
+    let sample_url = "data:image/png;base64,iVBORw0KGgo=";
+    assert!(engine
+        .dispatch(Command::SetAsset {
+            asset_id: "bad".into(),
+            data_url: "javascript:alert(1)".into(),
+        })
+        .is_err());
+
+    engine
+        .dispatch(Command::SetAsset {
+            asset_id: "hero-img".into(),
+            data_url: sample_url.into(),
+        })
+        .unwrap();
+
+    let mut img = sized("hero", NodeKind::Image, 320.0, 200.0);
+    img.props.radius = Some(TokenOr::Literal(12.0));
+    img.props.image = Some(crate::ImageProps {
+        asset_id: "hero-img".into(),
+        fit: crate::ImageFit::Contain,
+        alt: "Hero <photo>".into(),
+    });
+    create(&mut engine, None, img);
+
+    let svg = crate::export_svg(engine.document()).unwrap();
+    assert!(svg.contains("<clipPath"));
+    assert!(svg.contains("<image id=\"hero\""));
+    assert!(svg.contains(r#"preserveAspectRatio="xMidYMid meet""#));
+    assert!(svg.contains(sample_url));
+
+    let html = crate::export_html_css(engine.document()).unwrap();
+    assert!(html.contains("<img class="));
+    assert!(html.contains("object-fit: contain"));
+    assert!(html.contains(r#"alt="Hero &lt;photo&gt;""#));
+
+    let tw = crate::export_tailwind(engine.document()).unwrap();
+    assert!(tw.contains("<img class="));
+    assert!(tw.contains("object-contain"));
 }

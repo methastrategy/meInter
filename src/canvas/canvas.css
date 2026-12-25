@@ -1,24 +1,24 @@
 .meinter-canvas {
-  --canvas-fallback: #141415;
-  --canvas-dot: #292724;
-  --canvas-ink: #f3ecdf;
-  --canvas-control: #272522;
-  --canvas-border: #72634c;
-  --canvas-accent: #f5bd65;
+  --canvas-fallback: #0b0c0e;
+  --canvas-dot: #26272c;
+  --canvas-ink: #e4e4e7;
+  --canvas-control: #16171b;
+  --canvas-border: #383a42;
+  --canvas-accent: #a3e635;
   position: absolute;
   inset: 0;
   overflow: hidden;
   color: var(--canvas-ink);
-  font-family: 'IBM Plex Sans Thai', 'Plus Jakarta Sans', sans-serif;
+  font-family: var(--font-body, 'IBM Plex Sans Thai', 'Plus Jakarta Sans', sans-serif);
 }
 
 .meinter-canvas[data-theme='light'] {
-  --canvas-fallback: #ebe8e0;
-  --canvas-dot: #cec9bf;
-  --canvas-ink: #292218;
-  --canvas-control: #f8f3e8;
-  --canvas-border: #8a785c;
-  --canvas-accent: #86501c;
+  --canvas-fallback: #f1f2f4;
+  --canvas-dot: #d4d6dc;
+  --canvas-ink: #18181b;
+  --canvas-control: #ffffff;
+  --canvas-border: #cbd5e1;
+  --canvas-accent: #4d7c0f;
 }
 
 .meinter-viewport {
@@ -40,11 +40,30 @@
   pointer-events: none;
 }
 
+.meinter-image-layer,
 .meinter-text-layer {
   position: absolute;
   inset: 0;
   transform-origin: 0 0;
   pointer-events: none;
+}
+
+.meinter-image-node {
+  position: absolute;
+  overflow: hidden;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.meinter-image-node > img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  user-select: none;
+}
+
+.meinter-image-node.is-selected {
+  box-shadow: 0 0 0 1.5px var(--canvas-accent);
 }
 
 .meinter-text-node {
@@ -93,24 +112,27 @@
 
 .meinter-tool-hint {
   margin-inline-end: auto;
-  font-size: 13px;
-  background: var(--canvas-control);
+  font-size: 11px;
+  color: var(--ink-secondary, #a1a1aa);
+  background: rgba(17, 18, 21, 0.88);
+  border: 1px solid var(--border-hairline, #26272c);
   border-radius: 4px;
+  backdrop-filter: blur(8px);
 }
 
 .meinter-tool-hint:not(:empty) {
-  padding: 6px 10px;
+  padding: 5px 9px;
 }
 
 .meinter-canvas-toolbar button {
-  min-width: 48px;
-  min-height: 44px;
-  padding: 0 11px;
+  min-width: 44px;
+  height: 28px;
+  padding: 0 9px;
   color: var(--canvas-ink);
   background: var(--canvas-control);
   border: 1px solid var(--canvas-border);
-  border-radius: 5px;
-  font: 500 12px 'Plus Jakarta Sans', sans-serif;
+  border-radius: 4px;
+  font: 500 11px var(--font-mono, 'JetBrains Mono', monospace);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   pointer-events: auto;
@@ -119,6 +141,7 @@
 .meinter-canvas-toolbar button:hover,
 .meinter-canvas-toolbar button[aria-pressed='true'] {
   border-color: var(--canvas-accent);
+  color: var(--canvas-accent);
 }
 
 .meinter-canvas-message {
@@ -131,26 +154,9 @@
   border: 1px solid var(--canvas-border);
   border-radius: 5px;
   background: var(--canvas-control);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.5;
   pointer-events: none;
-}
-
-.meinter-studio .studio-ribbon {
-  min-height: 44px;
-  height: auto;
-  overflow-x: auto;
-}
-
-.meinter-studio .ribbon-btn {
-  min-height: 44px;
-  white-space: nowrap;
-}
-
-@media (max-width: 720px) {
-  .meinter-studio .studio-ribbon {
-    padding-inline: 8px;
-  }
 }
 
 @media (forced-colors: active) {

@@ -1,0 +1,399 @@
+/* meInter Studio — 4-Zone Frameless Darkroom Layout */
+
+.mi-app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-stage);
+  color: var(--ink-primary);
+  position: relative;
+}
+
+/* Zone 1: Unified 40px Frameless Header Bar */
+.mi-header {
+  height: var(--header-h);
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 10px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-hairline);
+  z-index: 40;
+}
+
+.mi-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mi-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  padding-right: 4px;
+}
+
+.mi-brand-mark {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--accent-chalk);
+  color: var(--bg-stage);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: var(--font-display);
+  position: relative;
+}
+
+.mi-brand-mark::after {
+  content: '';
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-lime);
+  border: 1.5px solid var(--bg-header);
+}
+
+.mi-sep-v {
+  width: 1px;
+  height: 16px;
+  background: var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.mi-proj-title {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.mi-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-lime);
+  flex-shrink: 0;
+}
+
+.mi-header-center {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 2px;
+}
+
+.mi-header-center.is-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.mi-header-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  height: 100%;
+  min-width: 0;
+}
+
+/* Native / Simulated Window Controls */
+.mi-win-controls {
+  display: inline-flex;
+  align-items: stretch;
+  height: 100%;
+  margin-left: 4px;
+  border-left: 1px solid var(--border-hairline);
+}
+
+.mi-win-btn {
+  appearance: none;
+  width: 42px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.mi-win-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.mi-win-btn.is-close:hover {
+  background: #e11d48;
+  color: #fff;
+}
+
+.mi-win-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+/* Body (Rail + Workspace Router) */
+.mi-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Zone 2: 44px Left Activity Rail */
+.mi-rail {
+  width: var(--rail-w);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  background: var(--bg-header);
+  border-right: 1px solid var(--border-hairline);
+  z-index: 20;
+}
+
+.mi-rail-spacer {
+  flex: 1;
+}
+
+/* Workspace Router Stage */
+.mi-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-stage);
+}
+
+/* Workbench View (Left Dock | Resizer | Center Canvas | Resizer | Right Dock) */
+.mi-workbench {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.mi-left-dock {
+  width: var(--left-dock-w);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border-hairline);
+}
+
+.mi-left-dock.is-collapsed {
+  display: none;
+}
+
+.mi-right-dock {
+  width: var(--right-dock-w);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border-hairline);
+}
+
+.mi-right-dock.is-collapsed {
+  display: none;
+}
+
+.mi-dock-header {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.mi-dock-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+}
+
+.mi-dock-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.mi-canvas-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-stage);
+}
+
+.mi-canvas-stage.is-drag-over::after {
+  content: 'Drop .meinter, .json, or image (PNG/JPG/WebP) to import';
+  position: absolute;
+  inset: 12px;
+  border: 2px dashed var(--accent-lime);
+  border-radius: var(--radius-lg);
+  background: rgba(11, 12, 14, 0.84);
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  z-index: 30;
+  pointer-events: none;
+}
+
+/* Full-Edge Pane Resizers */
+.mi-resizer-v {
+  width: 5px;
+  margin-inline: -2px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  z-index: 15;
+  touch-action: none;
+}
+
+.mi-resizer-v::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: transparent;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.mi-resizer-v:hover::after,
+.mi-resizer-v.is-dragging::after {
+  background: var(--accent-lime);
+}
+
+.mi-resizer-v.is-hidden {
+  display: none;
+}
+
+/* Full-Canvas Tokens View / Shortcuts View */
+.mi-full-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 36px;
+  background: var(--bg-stage);
+}
+
+.mi-full-view-inner {
+  max-width: 1080px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Zone 4: 26px Hairline Status Bar */
+.mi-status-bar {
+  height: var(--status-h);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px;
+  background: var(--bg-header);
+  border-top: 1px solid var(--border-hairline);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  z-index: 30;
+}
+
+.mi-status-left,
+.mi-status-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mi-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-lime);
+  flex-shrink: 0;
+}
+
+.mi-status-dot.is-offline {
+  background: var(--status-warn);
+}
+
+.mi-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.mi-status-chip strong {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.mi-status-divider {
+  width: 1px;
+  height: 12px;
+  background: var(--border-hairline);
+}

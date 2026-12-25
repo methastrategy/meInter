@@ -1,9 +1,11 @@
 export type NodeId = string;
+export type PageId = string;
 export type NodeKind = 'Frame' | 'Rect' | 'Ellipse' | 'Text' | 'Image';
 export type LayoutMode = 'free' | 'flex-row' | 'flex-col';
 export type SizingMode = 'fixed' | 'hug' | 'fill';
 export type AlignItems = 'start' | 'center' | 'end' | 'stretch';
 export type JustifyContent = 'start' | 'center' | 'end' | 'space-between' | 'space-around' | 'space-evenly';
+export type ImageFit = 'cover' | 'contain' | 'fill';
 
 export interface TokenReference {
   $token: string;
@@ -42,6 +44,18 @@ export interface TextProps {
   lineHeight: number;
 }
 
+export interface ImageProps {
+  assetId: string;
+  fit: ImageFit;
+  alt: string;
+}
+
+export interface Page {
+  id: PageId;
+  name: string;
+  rootId: NodeId;
+}
+
 export interface NodeProps {
   name: string;
   x: number;
@@ -58,9 +72,14 @@ export interface NodeProps {
   stroke: Stroke | null;
   radius: Radius | null;
   text: TextProps | null;
+  image?: ImageProps | null;
+  componentId?: NodeId | null;
+  instanceOf?: NodeId | null;
+  sourceNodeId?: NodeId | null;
+  overrides?: Record<NodeId, NodePatch> | null;
 }
 
-/** Omitted fields retain their values. Padding and sizing replace their whole objects. */
+/** Omitted fields retain their values. Explicit null clears nullable fields. */
 export type NodePatch = Partial<Omit<NodeProps, 'padding' | 'sizing'>> & {
   padding?: Partial<Padding>;
   sizing?: Partial<Sizing>;
@@ -75,8 +94,11 @@ export interface Node extends NodeProps {
 }
 
 export interface Document {
-  schemaVersion: '1.0';
+  schemaVersion: '1.0' | '1.1';
   rootId: NodeId;
+  pages?: Page[];
+  activePageId?: PageId;
+  assets?: Record<string, string>;
   nodes: Record<NodeId, Node>;
   tokens: TokenRegistry;
 }
@@ -88,6 +110,15 @@ export type Command =
   | { type: 'ReparentNode'; node_id: NodeId; new_parent_id: NodeId; index?: number | null }
   | { type: 'DeleteNodes'; node_ids: NodeId[] }
   | { type: 'SetToken'; key: string; value: TokenValue }
+  | { type: 'CreatePage'; page_id: PageId; name: string }
+  | { type: 'RenamePage'; page_id: PageId; name: string }
+  | { type: 'DeletePage'; page_id: PageId }
+  | { type: 'SetActivePage'; page_id: PageId }
+  | { type: 'CreateComponent'; node_id: NodeId }
+  | { type: 'InstantiateComponent'; component_id: NodeId; parent_id?: NodeId | null; instance_id: NodeId; x: number; y: number }
+  | { type: 'DetachInstance'; node_id: NodeId }
+  | { type: 'SetAsset'; asset_id: string; data_url: string }
+  | { type: 'RemoveAsset'; asset_id: string }
   | { type: 'Undo' }
   | { type: 'Redo' };
 

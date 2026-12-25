@@ -275,4 +275,40 @@ fn instances_resolve_live_tokens_and_keep_overlays_above_shapes() {
     assert_eq!(instances[1].params[2], 1.0);
     assert_eq!(instances[2].params[1], 0.5);
     assert_eq!(instances[3].bounds, [8.0, 13.0, 4.0, 4.0]);
+    // Selection box uses Electric Lime (#a3e635)
+    assert!((instances[2].stroke[0] - 0.6392).abs() < 0.01);
+    assert!((instances[2].stroke[1] - 0.902).abs() < 0.01);
+    assert!((instances[2].stroke[2] - 0.2078).abs() < 0.01);
+}
+
+#[test]
+fn asset_backed_image_skips_opaque_gpu_fill_quad() {
+    let mut engine = Engine::new();
+    engine
+        .dispatch(Command::SetAsset {
+            asset_id: "a1".into(),
+            data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+        })
+        .unwrap();
+    let mut img = NodeSpec::new("photo", NodeKind::Image);
+    img.props.width = 100.0;
+    img.props.height = 80.0;
+    img.props.fill = Some(TokenOr::Literal("#16171b".into()));
+    img.props.image = Some(meinter_core::ImageProps {
+        asset_id: "a1".into(),
+        fit: meinter_core::ImageFit::Cover,
+        alt: "Photo".into(),
+    });
+    engine
+        .dispatch(Command::CreateNode {
+            parent_id: None,
+            node: img,
+            index: None,
+        })
+        .unwrap();
+
+    let doc = engine.document();
+    let mut instances = Vec::new();
+    build_instances(doc, &layout(doc), &OverlayState::default(), &mut instances);
+    assert!(instances.is_empty());
 }

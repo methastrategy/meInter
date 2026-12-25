@@ -19,15 +19,17 @@ pub enum CanvasTheme {
 impl CanvasTheme {
     pub(crate) fn colors(self) -> ([f32; 4], [f32; 4]) {
         match self {
-            Self::Dark => ([0.078, 0.078, 0.083, 1.0], [0.16, 0.155, 0.15, 1.0]),
-            Self::Light => ([0.92, 0.91, 0.88, 1.0], [0.81, 0.79, 0.75, 1.0]),
+            // Neutral Darkroom (#0b0c0e) + subtle dot (#26272c)
+            Self::Dark => ([0.0431, 0.0471, 0.0549, 1.0], [0.149, 0.1529, 0.1725, 1.0]),
+            Self::Light => ([0.945, 0.949, 0.957, 1.0], [0.831, 0.839, 0.863, 1.0]),
         }
     }
 
     fn accent(self) -> [f32; 4] {
         match self {
-            Self::Dark => [0.96, 0.72, 0.32, 1.0],
-            Self::Light => [0.56, 0.32, 0.05, 1.0],
+            // Electric Lime (#a3e635) on dark; accessible deep lime (#4d7c0f) on light
+            Self::Dark => [0.6392, 0.902, 0.2078, 1.0],
+            Self::Light => [0.302, 0.4863, 0.0588, 1.0],
         }
     }
 }
@@ -91,6 +93,16 @@ fn shape_instances(doc: &Document, layout: &Layout, output: &mut Vec<Instance>) 
         if node.kind == NodeKind::Text {
             continue;
         }
+        // Images backed by a live asset render crisply in the HTML ImageLayer overlay.
+        if node.kind == NodeKind::Image
+            && node
+                .props
+                .image
+                .as_ref()
+                .is_some_and(|img| doc.assets.contains_key(&img.asset_id))
+        {
+            continue;
+        }
         let Some(&rect) = layout.get(&node.id) else {
             continue;
         };
@@ -141,7 +153,7 @@ pub fn build_instances(
                 };
                 output.push(Instance::rect(
                     rect,
-                    [0.99, 0.97, 0.92, 1.0],
+                    [0.9569, 0.9569, 0.9608, 1.0],
                     accent,
                     pixel,
                     pixel,
@@ -169,12 +181,6 @@ pub fn build_instances(
                 height: length,
             },
         };
-        output.push(Instance::rect(
-            rect,
-            [0.94, 0.35, 0.29, 1.0],
-            CLEAR,
-            0.0,
-            0.0,
-        ));
+        output.push(Instance::rect(rect, accent, CLEAR, 0.0, 0.0));
     }
 }

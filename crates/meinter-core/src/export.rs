@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::{
-    compute_layout, AlignItems, ComputedRect, Document, Error, Fill, JustifyContent, LayoutMode,
-    Node, NodeId, NodeKind, Stroke, TokenOr,
+    codec::is_safe_asset_url, compute_layout, AlignItems, ComputedRect, Document, Error, Fill,
+    ImageFit, JustifyContent, LayoutMode, Node, NodeId, NodeKind, Stroke, TokenOr,
 };
 
 pub fn export_svg(doc: &Document) -> Result<String, Error> {
@@ -142,6 +142,15 @@ fn scene_view_box(doc: &Document, layout: &HashMap<NodeId, ComputedRect>) -> (f3
     }
 }
 
+fn resolve_image_asset<'a>(doc: &'a Document, node: &'a Node) -> Option<(&'a str, ImageFit, &'a str)> {
+    let img = node.props.image.as_ref()?;
+    let url = doc.assets.get(&img.asset_id)?;
+    if !is_safe_asset_url(url) {
+        return None;
+    }
+    Some((url.as_str(), img.fit, img.alt.as_str()))
+}
+
 fn append_svg_node(
     out: &mut String,
     doc: &Document,
@@ -164,33 +173,81 @@ fn append_svg_node(
     let (stroke, stroke_w) = resolve_stroke_values(doc, node.props.stroke.as_ref())?;
 
     match node.kind {
-        NodeKind::Frame | NodeKind::Rect | NodeKind::Image => {
+        NodeKind::Image => {
             let rx = match &node.props.radius {
                 Some(r) => doc.tokens.resolve_radius(r)?,
                 None => 0.0,
             };
-            let _ = write!(
-                out,
-                r#"{pad}<rect id="{id}" x="{x}" y="{y}" width="{w}" height="{h}""#,
-                id = escape_xml(&node.id),
-                x = fmt_num(rect.x),
-                y = fmt_num(rect.y),
-                w = fmt_num(rect.width),
-                h = fmt_num(rect.height),
-            );
-            if rx > 0.0 {
-                let _ = write!(out, r#" rx="{rx}" ry="{rx}""#, rx = fmt_num(rx));
+            if let Some((url, fit, _alt)) = resolve_image_asset(doc, node) {
+                let aspect = match fit {
+                    ImageFit::Cover => "xMidYMid slice",
+                    ImageFit::Contain => "xMidYMid meet",
+                    ImageFit::Fill => "none",
+                };
+                if rx > 0.0 {
+                    let clip_id = format!("clip-{}", css_ident(&node.id));
+                    let _ = writeln!(
+                        out,
+                        r#"{pad}<clipPath id="{cid}"><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" ry="{rx}" /></clipPath>"#,
+                        cid = escape_xml(&clip_id),
+                        x = fmt_num(rect.x),
+                        y = fmt_num(rect.y),
+                        w = fmt_num(rect.width),
+                        h = fmt_num(rect.height),
+                        rx = fmt_num(rx),
+                    );
+                    let _ = writeln!(
+                        out,
+                        r#"{pad}<image id="{id}" href="{href}" x="{x}" y="{y}" width="{w}" height="{h}" preserveAspectRatio="{aspect}" clip-path="url(#{cid})" />"#,
+                        id = escape_xml(&node.id),
+                        href = escape_xml(url),
+                        x = fmt_num(rect.x),
+                        y = fmt_num(rect.y),
+                        w = fmt_num(rect.width),
+                        h = fmt_num(rect.height),
+                        cid = escape_xml(&clip_id),
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        r#"{pad}<image id="{id}" href="{href}" x="{x}" y="{y}" width="{w}" height="{h}" preserveAspectRatio="{aspect}" />"#,
+                        id = escape_xml(&node.id),
+                        href = escape_xml(url),
+                        x = fmt_num(rect.x),
+                        y = fmt_num(rect.y),
+                        w = fmt_num(rect.width),
+                        h = fmt_num(rect.height),
+                    );
+                }
+                if let Some(sc) = stroke {
+                    let _ = write!(
+                        out,
+                        r#"{pad}<rect x="{x}" y="{y}" width="{w}" height="{h}""#,
+                        x = fmt_num(rect.x),
+                        y = fmt_num(rect.y),
+                        w = fmt_num(rect.width),
+                        h = fmt_num(rect.height),
+                    );
+                    if rx > 0.0 {
+                        let _ = write!(out, r#" rx="{rx}" ry="{rx}""#, rx = fmt_num(rx));
+                    }
+                    let _ = writeln!(
+                        out,
+                        r#" fill="none" stroke="{sc}" stroke-width="{sw}" />"#,
+                        sc = escape_xml(&sc),
+                        sw = fmt_num(stroke_w),
+                    );
+                }
+            } else {
+                append_svg_rect(out, &pad, &node.id, rect, rx, &fill, stroke.as_deref(), stroke_w);
             }
-            let _ = write!(out, r#" fill="{fill}""#, fill = escape_xml(&fill));
-            if let Some(sc) = stroke {
-                let _ = write!(
-                    out,
-                    r#" stroke="{sc}" stroke-width="{sw}""#,
-                    sc = escape_xml(&sc),
-                    sw = fmt_num(stroke_w),
-                );
-            }
-            out.push_str(" />\n");
+        }
+        NodeKind::Frame | NodeKind::Rect => {
+            let rx = match &node.props.radius {
+                Some(r) => doc.tokens.resolve_radius(r)?,
+                None => 0.0,
+            };
+            append_svg_rect(out, &pad, &node.id, rect, rx, &fill, stroke.as_deref(), stroke_w);
         }
         NodeKind::Ellipse => {
             let cx = rect.x + rect.width * 0.5;
@@ -221,7 +278,7 @@ fn append_svg_node(
             if let Some(text) = &node.props.text {
                 let font_size = doc.tokens.resolve_font_size(&text.font_size)?;
                 let line_px = font_size * text.line_height;
-                let text_fill = if fill == "none" { "#f3ecdf" } else { fill.as_str() };
+                let text_fill = if fill == "none" { "#e4e4e7" } else { fill.as_str() };
                 let _ = writeln!(
                     out,
                     r#"{pad}<text id="{id}" x="{x}" y="{y}" fill="{fill}" font-family="IBM Plex Sans Thai, Plus Jakarta Sans, sans-serif" font-size="{fs}" font-weight="{fw}" letter-spacing="0">"#,
@@ -254,6 +311,41 @@ fn append_svg_node(
     }
 
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_svg_rect(
+    out: &mut String,
+    pad: &str,
+    id: &str,
+    rect: ComputedRect,
+    rx: f32,
+    fill: &str,
+    stroke: Option<&str>,
+    stroke_w: f32,
+) {
+    let _ = write!(
+        out,
+        r#"{pad}<rect id="{id}" x="{x}" y="{y}" width="{w}" height="{h}""#,
+        id = escape_xml(id),
+        x = fmt_num(rect.x),
+        y = fmt_num(rect.y),
+        w = fmt_num(rect.width),
+        h = fmt_num(rect.height),
+    );
+    if rx > 0.0 {
+        let _ = write!(out, r#" rx="{rx}" ry="{rx}""#, rx = fmt_num(rx));
+    }
+    let _ = write!(out, r#" fill="{fill}""#, fill = escape_xml(fill));
+    if let Some(sc) = stroke {
+        let _ = write!(
+            out,
+            r#" stroke="{sc}" stroke-width="{sw}""#,
+            sc = escape_xml(sc),
+            sw = fmt_num(stroke_w),
+        );
+    }
+    out.push_str(" />\n");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -350,11 +442,35 @@ fn append_html_node(
         } else if let Some(radius) = &node.props.radius {
             rules.push(format!("border-radius: {}", css_radius_expr(doc, radius)?));
         }
+        if node.kind == NodeKind::Image {
+            if let Some((_url, fit, _alt)) = resolve_image_asset(doc, node) {
+                rules.push(format!(
+                    "object-fit: {}",
+                    match fit {
+                        ImageFit::Cover => "cover",
+                        ImageFit::Contain => "contain",
+                        ImageFit::Fill => "fill",
+                    }
+                ));
+                rules.push("display: block".to_owned());
+            }
+        }
     }
 
     let _ = writeln!(css, ".{cls} {{ {}; }}", rules.join("; "));
 
     let pad = "  ".repeat(depth);
+    if node.kind == NodeKind::Image {
+        if let Some((url, _fit, alt)) = resolve_image_asset(doc, node) {
+            let _ = writeln!(
+                body,
+                r#"{pad}<img class="{cls}" src="{src}" alt="{alt}" />"#,
+                src = escape_xml(url),
+                alt = escape_xml(alt),
+            );
+            return Ok(());
+        }
+    }
     let tag = if node.kind == NodeKind::Text { "p" } else { "div" };
     if node.kind == NodeKind::Text {
         let content = node
@@ -481,10 +597,33 @@ fn append_tailwind_node(
                 classes.push(format!("rounded-[{}px]", fmt_num(r)));
             }
         }
+        if node.kind == NodeKind::Image {
+            if let Some((_url, fit, _alt)) = resolve_image_asset(doc, node) {
+                classes.push(
+                    match fit {
+                        ImageFit::Cover => "object-cover",
+                        ImageFit::Contain => "object-contain",
+                        ImageFit::Fill => "object-fill",
+                    }
+                    .to_owned(),
+                );
+            }
+        }
     }
 
     let pad = "  ".repeat(depth);
     let class_attr = classes.join(" ");
+    if node.kind == NodeKind::Image {
+        if let Some((url, _fit, alt)) = resolve_image_asset(doc, node) {
+            let _ = writeln!(
+                out,
+                r#"{pad}<img class="{class_attr}" src="{src}" alt="{alt}" />"#,
+                src = escape_xml(url),
+                alt = escape_xml(alt),
+            );
+            return Ok(());
+        }
+    }
     if node.kind == NodeKind::Text {
         let content = node
             .props

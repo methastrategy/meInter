@@ -1,7 +1,7 @@
 # `meInter` Architecture Blueprint (v1.0)
 
 > **Status:** Approved  
-> **Repository:** `d:\METHA\meRepos\MeAppsProject\meDesign` (`origin: methastrategy/meDesign`)  
+> **Repository:** `d:\METHA\meRepos\MeAppsProject\meInter` (`origin: methastrategy/meInter`)  
 > **Brand / Route / File Extension:** **`meInter`** / `/meinter/` / `.meinter`  
 > **Stack:** Hybrid Rust (`meinter-core` + `taffy` + `wgpu` + `wasm-bindgen`) + TypeScript / Vite / Tauri v2 / Web PWA
 
@@ -70,7 +70,7 @@ pub enum Command {
 
 | ADR | Decision | Rationale |
 | :--- | :--- | :--- |
-| **ADR-001** | Keep repo `meDesign`, brand as `meInter` (`/meinter/`, `.meinter`) | Zero GitHub migration friction; preserves existing Tauri/CI wiring while cleanly updating user-facing identity |
+| **ADR-001** | Rename repo to `meInter`, brand as `meInter` (`/meinter/`, `.meinter`) | Zero GitHub migration friction; preserves existing Tauri/CI wiring while cleanly updating user-facing identity |
 | **ADR-002** | Clean-room Rust `meinter-core` + `taffy` + `wgpu` over forking `storytold/figcraft` | Full control over Thai typography, Tailwind/HTML export, and TypeScript UI shell integration |
 | **ADR-003** | Hybrid `wgpu` Canvas + TypeScript Obsidian Brass Chrome | Matches `meApps` design language, keeps PWA bundle lean, delivers 60fps pan/zoom + native Thai IME |
 | **ADR-004** | Command-First JSON Bus (MCP in Phase 2) | Deterministic undo/redo + headless `cargo test` verification today; drop-in MCP server tomorrow |
@@ -79,7 +79,7 @@ pub enum Command {
 
 ## 5. Phased Implementation Roadmap (MVP v1.0)
 
-1. **Phase 1: Engine & WASM Bootstrap** — Create Cargo workspace (`crates/meinter-core`, `crates/meinter-wasm`), implement `Document`, `Node`, `taffy` Flexbox layout solver, `TokenRegistry`, `Command` + `UndoStack`, `.meinter` JSON v1 round-trip, WASM FFI bridge, and rebrand `meDesign` → `meInter`.
+1. **Phase 1: Engine & WASM Bootstrap** — Create Cargo workspace (`crates/meinter-core`, `crates/meinter-wasm`), implement `Document`, `Node`, `taffy` Flexbox layout solver, `TokenRegistry`, `Command` + `UndoStack`, `.meinter` JSON v1 round-trip, WASM FFI bridge, and rebrand `meInter` (renamed from legacy name).
 2. **Phase 2: `wgpu` Infinite Canvas & Manipulation** — Build `crates/meinter-render` (`wgpu` SDF shapes, pan/zoom camera, hit-testing, marquee select, resize handles, snap guides, light/dark canvas toggle) + hybrid Thai–Latin text layer.
 3. **Phase 3: Obsidian Brass Studio Shell & Tokens** — Layers tree, Properties Inspector, Design Tokens panel, keyboard shortcuts, `.meinter` local Save/Open (Tauri FS + Web File System Access API).
 4. **Phase 4: Export Pipeline & `meApps` Launch** — SVG, PNG, HTML+CSS/Tailwind export, register `meInter` (`active`) in `meApps` catalog (`/meinter/` Web PWA + Windows Desktop).

@@ -4,7 +4,10 @@ use std::fmt;
 use serde::de::{self, MapAccess, Visitor};
 use serde::Deserializer;
 
-use crate::{Document, Error, LayoutMode, Node, NodeId, NodeKind, Stroke, SCHEMA_VERSION};
+use crate::{
+    Document, Error, LayoutMode, Node, NodeId, NodeKind, Page, Stroke, LEGACY_SCHEMA_VERSION,
+    SCHEMA_VERSION,
+};
 
 pub fn to_json(document: &Document) -> Result<String, Error> {
     validate(document)?;
@@ -12,17 +15,104 @@ pub fn to_json(document: &Document) -> Result<String, Error> {
 }
 
 pub fn from_json(json: &str) -> Result<Document, Error> {
-    let document = serde_json::from_str(json)?;
+    let mut document: Document = serde_json::from_str(json)?;
+    upgrade_if_legacy(&mut document)?;
     validate(&document)?;
     Ok(document)
+}
+
+pub(crate) fn upgrade_if_legacy(document: &mut Document) -> Result<(), Error> {
+    if document.schema_version != SCHEMA_VERSION && document.schema_version != LEGACY_SCHEMA_VERSION
+    {
+        return Err(Error::SchemaVersion(document.schema_version.clone()));
+    }
+    if document.schema_version == LEGACY_SCHEMA_VERSION || document.pages.is_empty() {
+        document.schema_version = SCHEMA_VERSION.to_owned();
+        if document.pages.is_empty() {
+            let page_id = "page-1".to_owned();
+            document.pages.push(Page {
+                id: page_id.clone(),
+                name: "Page 1".to_owned(),
+                root_id: document.root_id.clone(),
+            });
+            document.active_page_id = page_id;
+        }
+    }
+    if document.active_page_id.is_empty() {
+        document.active_page_id = document.pages[0].id.clone();
+    }
+    Ok(())
+}
+
+pub(crate) fn is_safe_asset_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("data:image/")
+        || lower.starts_with("blob:")
+        || lower.starts_with("https://")
+        || lower.starts_with("http://")
 }
 
 pub(crate) fn validate(document: &Document) -> Result<(), Error> {
     if document.schema_version != SCHEMA_VERSION {
         return Err(Error::SchemaVersion(document.schema_version.clone()));
     }
-    if document.nodes.get(&document.root_id).map(|node| node.kind) != Some(NodeKind::Frame) {
-        return Err(Error::Invalid("root must be an existing frame".into()));
+    if document.pages.is_empty() {
+        return Err(Error::Invalid("document must have at least one page".into()));
+    }
+
+    let mut page_ids = BTreeSet::new();
+    let mut page_roots = Vec::with_capacity(document.pages.len());
+    for page in &document.pages {
+        if page.id.trim().is_empty() || !page_ids.insert(&page.id) {
+            return Err(Error::Invalid(format!(
+                "invalid or duplicate page ID: {}",
+                page.id
+            )));
+        }
+        if page.name.trim().is_empty() {
+            return Err(Error::Invalid(format!(
+                "page name must be nonempty: {}",
+                page.id
+            )));
+        }
+        if document.nodes.get(&page.root_id).map(|n| n.kind) != Some(NodeKind::Frame) {
+            return Err(Error::Invalid(format!(
+                "page root must be an existing frame: {}",
+                page.root_id
+            )));
+        }
+        page_roots.push(&page.root_id);
+    }
+
+    let active_page = document
+        .pages
+        .iter()
+        .find(|p| p.id == document.active_page_id)
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "active page does not exist: {}",
+                document.active_page_id
+            ))
+        })?;
+    if document.root_id != active_page.root_id {
+        return Err(Error::Invalid(
+            "rootId must match the active page rootId".into(),
+        ));
+    }
+
+    for (asset_id, url) in &document.assets {
+        if asset_id.trim().is_empty() {
+            return Err(Error::Invalid("empty asset ID".into()));
+        }
+        if !is_safe_asset_url(url) {
+            return Err(Error::Invalid(format!(
+                "unsupported or unsafe asset URL for {asset_id}"
+            )));
+        }
     }
 
     let tokens = &document.tokens;
@@ -49,7 +139,7 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
     }
 
     let mut visited = BTreeSet::new();
-    let mut pending = vec![(&document.root_id, 0)];
+    let mut pending: Vec<(&NodeId, usize)> = page_roots.into_iter().rev().map(|id| (id, 0)).collect();
     while let Some((id, depth)) = pending.pop() {
         // Layout descends the scene recursively, including on wasm32.
         if depth > 128 {
@@ -116,11 +206,16 @@ pub(crate) fn validate(document: &Document) -> Result<(), Error> {
             nonnegative(tokens.resolve_font_size(&text.font_size)?, "font size")?;
             nonnegative(text.line_height, "line height")?;
         }
+        if let Some(image) = &props.image {
+            if node.kind != NodeKind::Image || image.asset_id.trim().is_empty() {
+                return Err(Error::Invalid(format!("invalid image properties: {id}")));
+            }
+        }
         pending.extend(node.children.iter().rev().map(|child| (child, depth + 1)));
     }
     if visited.len() != document.nodes.len() {
         return Err(Error::Invalid(
-            "document has nodes unreachable from its root".into(),
+            "document has nodes unreachable from its page roots".into(),
         ));
     }
     Ok(())

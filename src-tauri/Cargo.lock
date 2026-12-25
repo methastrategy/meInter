@@ -1913,7 +1913,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "medesign"
+name = "meinter"
 version = "1.0.0"
 dependencies = [
  "log",

@@ -3,6 +3,7 @@ import type {
   AlignItems,
   Document as SceneDocument,
   Fill,
+  ImageFit,
   JustifyContent,
   LayoutMode,
   Node,
@@ -23,7 +24,7 @@ function resolveColorHex(fill: Fill | null | undefined, doc: SceneDocument): str
   const raw = isTokenRef(fill)
     ? doc.tokens.color[fill.$token.replace(/^color\./, '')] ?? '#000000'
     : fill;
-  return /^#[0-9a-f]{6}$/i.test(raw) ? raw : '#d6aa62';
+  return /^#[0-9a-f]{6}$/i.test(raw) ? raw : '#a3e635';
 }
 
 function resolveNumber(val: TokenOr<number> | null | undefined, map: Record<string, number>, prefix: string, fallback = 0): number {
@@ -32,14 +33,31 @@ function resolveNumber(val: TokenOr<number> | null | undefined, map: Record<stri
   return map[val.$token.replace(new RegExp(`^${prefix}\\.`), '')] ?? fallback;
 }
 
+function countSubtreeNodes(doc: SceneDocument, rootId: NodeId): number {
+  const root = doc.nodes[rootId];
+  if (!root) return 0;
+  let count = 0;
+  const stack = [...root.children];
+  while (stack.length) {
+    const id = stack.pop()!;
+    const node = doc.nodes[id];
+    if (!node) continue;
+    count++;
+    stack.push(...node.children);
+  }
+  return count;
+}
+
 export class InspectorPanel {
   readonly element = document.createElement('div');
   readonly #controller: CanvasController;
+  readonly #onReplaceImage?: (nodeId: NodeId) => void;
   #snapshot?: CanvasSnapshot;
   #renderedNodeId: NodeId | null = null;
 
-  constructor(controller: CanvasController) {
+  constructor(controller: CanvasController, opts?: { onReplaceImage?: (nodeId: NodeId) => void }) {
     this.#controller = controller;
+    this.#onReplaceImage = opts?.onReplaceImage;
     this.element.className = 'meinter-panel meinter-inspector-panel';
     this.#controller.subscribe((snapshot) => {
       this.#snapshot = snapshot;
@@ -76,13 +94,17 @@ export class InspectorPanel {
 
     if (snap.selection.length === 0) {
       this.#renderedNodeId = null;
-      const totalLayers = Math.max(0, Object.keys(snap.doc.nodes).length - 1);
+      const pageCount = countSubtreeNodes(snap.doc, snap.doc.rootId);
+      const totalLayers = Math.max(0, Object.keys(snap.doc.nodes).length - snap.pages.length);
+      const layerLabel = snap.pages.length > 1
+        ? `${pageCount} on page · ${totalLayers} total`
+        : `${pageCount} ${pageCount === 1 ? 'layer' : 'layers'}`;
       const empty = document.createElement('div');
       empty.className = 'meinter-panel-empty';
       empty.innerHTML = `
         <strong>No Selection</strong>
-        <span>Document: ${snap.fileName ?? 'Untitled.meinter'} (${totalLayers} layers)</span>
-        <span>Select any layer on the canvas or in the Layers tree to edit layout, tokens, and Thai/Latin typography.</span>
+        <span>${snap.fileName ?? 'Untitled.meinter'} · ${snap.activePage.name} (${layerLabel})</span>
+        <span>Select any layer on the canvas or in the Layers tree to inspect geometry, Auto-Layout, tokens, components, or Thai/Latin type.</span>
       `;
       this.element.append(empty);
       return;
@@ -116,9 +138,15 @@ export class InspectorPanel {
     this.#renderedNodeId = nodeId;
 
     this.renderIdentity(node);
+    if (node.kind === 'Frame') {
+      this.renderComponentSection(node);
+    }
     this.renderGeometry(node);
     if (node.kind === 'Frame') {
       this.renderAutoLayout(node, snap.doc);
+    }
+    if (node.kind === 'Image') {
+      this.renderImageSection(node, snap.doc);
     }
     this.renderAppearance(node, snap.doc);
     if (node.kind === 'Text') {
@@ -127,7 +155,10 @@ export class InspectorPanel {
   }
 
   private renderIdentity(node: Node): void {
-    const sec = this.section('Layer', node.kind);
+    const isMaster = Boolean(node.componentId && !node.instanceOf);
+    const isInstance = Boolean(node.instanceOf);
+    const badge = isMaster ? 'Master' : isInstance ? 'Instance' : node.kind;
+    const sec = this.section('Layer', badge, isMaster || isInstance);
     const nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.className = 'meinter-input';
@@ -139,6 +170,94 @@ export class InspectorPanel {
       }
     });
     sec.append(this.field('Name', nameInput));
+    this.element.append(sec);
+  }
+
+  private renderComponentSection(node: Node): void {
+    const sec = this.section('Component');
+    const isMaster = Boolean(node.componentId && !node.instanceOf);
+    const isInstance = Boolean(node.instanceOf);
+
+    const row = document.createElement('div');
+    row.className = 'meinter-grid-2';
+
+    if (isMaster) {
+      const instBtn = document.createElement('button');
+      instBtn.type = 'button';
+      instBtn.className = 'meinter-btn meinter-btn-accent';
+      instBtn.textContent = '+ Instance';
+      instBtn.addEventListener('click', () => this.#controller.instantiateComponent(node.id));
+      const meta = document.createElement('span');
+      meta.className = 'meinter-field-label';
+      meta.style.alignSelf = 'center';
+      meta.textContent = 'Edits sync live';
+      row.append(instBtn, meta);
+      sec.append(row);
+    } else if (isInstance) {
+      const detachBtn = document.createElement('button');
+      detachBtn.type = 'button';
+      detachBtn.className = 'meinter-btn';
+      detachBtn.textContent = 'Detach Instance';
+      detachBtn.addEventListener('click', () => this.#controller.detachInstance(node.id));
+      const overrideCount = Object.keys(node.overrides ?? {}).length;
+      const meta = document.createElement('span');
+      meta.className = 'meinter-field-label';
+      meta.style.alignSelf = 'center';
+      meta.textContent = `${overrideCount} override${overrideCount === 1 ? '' : 's'}`;
+      row.append(detachBtn, meta);
+      sec.append(row);
+    } else {
+      const createBtn = document.createElement('button');
+      createBtn.type = 'button';
+      createBtn.className = 'meinter-btn meinter-btn-accent';
+      createBtn.textContent = '❖ Create Component';
+      createBtn.addEventListener('click', () => this.#controller.createComponent(node.id));
+      sec.append(createBtn);
+    }
+
+    this.element.append(sec);
+  }
+
+  private renderImageSection(node: Node, doc: SceneDocument): void {
+    const sec = this.section('Image Asset');
+    const img = node.image;
+    const hasAsset = Boolean(img?.assetId && doc.assets?.[img.assetId]);
+
+    const fitSelect = document.createElement('select');
+    fitSelect.className = 'meinter-select';
+    for (const fit of ['cover', 'contain', 'fill'] as ImageFit[]) {
+      const opt = document.createElement('option');
+      opt.value = fit;
+      opt.textContent = fit;
+      opt.selected = (img?.fit ?? 'cover') === fit;
+      fitSelect.append(opt);
+    }
+    fitSelect.addEventListener('change', () => {
+      if (!img) return;
+      this.patchNode(node.id, { image: { ...img, fit: fitSelect.value as ImageFit } });
+    });
+
+    const altInput = document.createElement('input');
+    altInput.type = 'text';
+    altInput.className = 'meinter-input';
+    altInput.placeholder = 'Accessible alt text';
+    altInput.value = img?.alt ?? '';
+    altInput.addEventListener('change', () => {
+      if (!img) return;
+      this.patchNode(node.id, { image: { ...img, alt: altInput.value } });
+    });
+
+    const replaceBtn = document.createElement('button');
+    replaceBtn.type = 'button';
+    replaceBtn.className = 'meinter-btn meinter-btn-accent';
+    replaceBtn.textContent = hasAsset ? 'Replace Image…' : 'Choose Image…';
+    replaceBtn.addEventListener('click', () => this.#onReplaceImage?.(node.id));
+
+    sec.append(
+      this.field('Object Fit', fitSelect),
+      this.field('Alt Text', altInput),
+      replaceBtn,
+    );
     this.element.append(sec);
   }
 
@@ -373,7 +492,7 @@ export class InspectorPanel {
         this.patchNode(node.id, { stroke: null });
       } else {
         this.patchNode(node.id, {
-          stroke: { color: strokeObj?.color ?? '#746046', width: w },
+          stroke: { color: strokeObj?.color ?? '#383a42', width: w },
         });
       }
     });
@@ -460,7 +579,7 @@ export class InspectorPanel {
     this.element.append(sec);
   }
 
-  private section(title: string, badge?: string): HTMLElement {
+  private section(title: string, badge?: string, isComponentBadge = false): HTMLElement {
     const el = document.createElement('section');
     el.className = 'meinter-panel-section';
     const header = document.createElement('div');
@@ -470,7 +589,7 @@ export class InspectorPanel {
     header.append(label);
     if (badge) {
       const badgeEl = document.createElement('span');
-      badgeEl.className = 'meinter-kind-badge';
+      badgeEl.className = `meinter-kind-badge${isComponentBadge ? ' is-component' : ''}`;
       badgeEl.textContent = badge;
       header.append(badgeEl);
     }

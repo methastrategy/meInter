@@ -1,12 +1,12 @@
-You are executing **Phase 1: Engine & WASM Bootstrap** for `meInter` inside `d:\METHA\meRepos\MeAppsProject\meDesign`.
+You are executing **Phase 1: Engine & WASM Bootstrap** for `meInter` inside `d:\METHA\meRepos\MeAppsProject\meInter`.
 
 ## 1. Read First
 Read `docs/meInter-architecture-blueprint.md` in full before making any edits. Also inspect `package.json`, `index.html`, `src/main.ts`, and `src-tauri/tauri.conf.json` to preserve existing workspace conventions and keep `src-tauri` building cleanly.
 
 ## 2. Scope of Work (Phase 1 Only)
 
-1. **Rebrand `meDesign` → `meInter` (User-Facing Identity Only — Keep Repo Folder):**
-   - Update `package.json` (`"name": "@mecraft/meinter"`), `index.html` (`<title>meInter — ...</title>`), `src-tauri/tauri.conf.json` (`productName: "meInter"`, window title `"meInter"`, identifier if appropriate without breaking capabilities), and user-facing `meDesign` strings in `src/` to `meInter` (`/meinter/`, `.meinter`).
+1. **Rebrand `meInter` (renamed from legacy name) (User-Facing Identity Only — Keep Repo Folder):**
+   - Update `package.json` (`"name": "@mecraft/meinter"`), `index.html` (`<title>meInter — ...</title>`), `src-tauri/tauri.conf.json` (`productName: "meInter"`, window title `"meInter"`, identifier if appropriate without breaking capabilities), and user-facing strings in `src/` to `meInter` (`/meinter/`, `.meinter`).
    - Do **not** break `npm run typecheck` or `npm run build`, and do **not** break `src-tauri` compilation.
 
 2. **Root Cargo Workspace (`Cargo.toml`):**
@@ -49,7 +49,7 @@ Run and record exact output for:
 4. `npm run build`
 5. `git status -s`
 
-Do NOT fabricate any passing output. Do NOT modify any repo outside `d:\METHA\meRepos\MeAppsProject\meDesign`.
+Do NOT fabricate any passing output. Do NOT modify any repo outside `d:\METHA\meRepos\MeAppsProject\meInter`.
 
 ## 4. Mandatory Final Output Format (For AGY Handoff)
 Your final response MUST end with these exact Markdown headings so AGY can parse and verify your work immediately:

@@ -1,7 +1,7 @@
-import type { StudioShell } from '@mecraft/studio-shell';
 import type { CanvasController } from '../canvas/canvas-controller.js';
 import { downloadBlob, downloadText, renderSvgToPngBlob } from '../storage/export-png.js';
 import { formatTokensAsCss } from '../storage/meinter-file.js';
+import { openModal } from '../ui/modals.js';
 import './panels.css';
 
 type ExportFormat = 'svg' | 'png' | 'html' | 'tailwind' | 'tokens';
@@ -15,7 +15,6 @@ const FORMAT_META: Record<ExportFormat, { label: string; ext: string; mime: stri
 };
 
 export function openExportModal(
-  shell: StudioShell,
   canvas: CanvasController,
   notify: (msg: string, type?: 'info' | 'success' | 'error') => void,
 ): void {
@@ -157,7 +156,7 @@ export function openExportModal(
   body.append(tabs, stage);
   renderStage();
 
-  shell.modal({
+  openModal({
     title: 'Export Design',
     size: 'lg',
     body,

@@ -1,4 +1,3 @@
-import type { StudioShell } from '@mecraft/studio-shell';
 import {
   MeInterCamera,
   MeInterWasmBridge,
@@ -10,17 +9,35 @@ import type {
   ComputedLayout,
   ComputedRect,
   Document as SceneDocument,
+  Node,
   NodeId,
   NodeKind,
   NodeSpec,
+  Page,
+  PageId,
   ResizeHandle,
   SnapGuide,
 } from '../engine/meinter-types.js';
-import { seedStarter, textProps } from './starter.js';
+import { getStageScale } from '../ui/desktop-stage.js';
+import { ImageLayer } from './image-layer.js';
+import {
+  ARTBOARD_PRESETS,
+  buildTemplateJson,
+  makeTextProps,
+  type ArtboardPresetId,
+  type StarterTemplateId,
+} from './templates.js';
 import { TextLayer } from './text-layer.js';
 import './canvas.css';
 
-export type CanvasTool = 'select' | 'frame' | 'rect' | 'ellipse' | 'text';
+export type CanvasTool = 'select' | 'frame' | 'rect' | 'ellipse' | 'text' | 'image';
+
+export interface MeInterHostBridge {
+  updateStatus(id: string, content: string): void;
+  setDocumentTitle(title: string): void;
+  setToolDisabled(id: string, disabled: boolean): void;
+  setToolActive(id: string, active: boolean): void;
+}
 
 export interface CanvasSnapshot {
   doc: SceneDocument;
@@ -28,40 +45,13 @@ export interface CanvasSnapshot {
   selection: NodeId[];
   dirty: boolean;
   fileName: string | null;
+  backend: string;
+  zoomPct: number;
+  activePage: Page;
+  pages: Page[];
 }
 
-const EMPTY_MEINTER_DOC = JSON.stringify({
-  schemaVersion: '1.0',
-  rootId: 'root',
-  nodes: {
-    root: {
-      id: 'root',
-      kind: 'Frame',
-      name: 'Canvas',
-      x: 0,
-      y: 0,
-      width: 1440,
-      height: 900,
-      layoutMode: 'free',
-      gap: 0,
-      padding: { top: 0, right: 0, bottom: 0, left: 0 },
-      alignItems: 'start',
-      justifyContent: 'start',
-      sizing: { widthMode: 'fixed', heightMode: 'fixed' },
-      fill: null,
-      stroke: null,
-      radius: null,
-      text: null,
-      children: [],
-    },
-  },
-  tokens: {
-    color: { brass: '#d6aa62', surface: '#20201f', cream: '#faf2df' },
-    spacing: { sm: 8, md: 16, lg: 24 },
-    radius: { sm: 8, md: 14 },
-    fontSize: { body: 16, heading: 36 },
-  },
-});
+export const EMPTY_MEINTER_DOC = buildTemplateJson('blank');
 
 type DragInteraction =
   | { kind: 'pan'; startX: number; startY: number; lastX: number; lastY: number }
@@ -99,6 +89,7 @@ const TOOL_HINTS: Record<CanvasTool, string> = {
   rect: 'Click or drag on canvas to create a Rectangle',
   ellipse: 'Click or drag on canvas to create an Ellipse',
   text: 'Click on canvas to place Thai/Latin Text',
+  image: 'Click or drag to place an Image frame (or drop PNG/JPG/WebP onto canvas)',
 };
 
 const HANDLE_CURSORS: Record<ResizeHandle, string> = {
@@ -112,17 +103,54 @@ const HANDLE_CURSORS: Record<ResizeHandle, string> = {
   W: 'ew-resize',
 };
 
+export function computeFitCamera(
+  bounds: ComputedRect,
+  viewportW: number,
+  viewportH: number,
+  padding = 48,
+): { zoom: number; panX: number; panY: number } {
+  const safeW = Math.max(120, viewportW - padding * 2);
+  const safeH = Math.max(120, viewportH - padding * 2);
+  const rawZoom = Math.min(safeW / Math.max(1, bounds.width), safeH / Math.max(1, bounds.height));
+  const zoom = Math.max(0.05, Math.min(rawZoom, 4));
+  const panX = Math.round((viewportW - bounds.width * zoom) / 2 - bounds.x * zoom);
+  const panY = Math.round((viewportH - bounds.height * zoom) / 2 - bounds.y * zoom);
+  return { zoom, panX, panY };
+}
+
+export function getDocumentPages(doc: SceneDocument): { pages: Page[]; activePage: Page } {
+  const pages: Page[] =
+    doc.pages && doc.pages.length > 0
+      ? doc.pages
+      : [{ id: 'page-1', name: 'Page 1', rootId: doc.rootId }];
+  const activePage =
+    pages.find((p) => p.id === doc.activePageId) ??
+    pages.find((p) => p.rootId === doc.rootId) ??
+    pages[0];
+  return { pages, activePage };
+}
+
+export function readImageFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read image file'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export class CanvasController {
   readonly element = document.createElement('div');
   readonly #viewport = document.createElement('div');
   readonly #canvas = document.createElement('canvas');
+  readonly #imageLayer = new ImageLayer();
   readonly #textLayer = new TextLayer();
   readonly #messageEl = document.createElement('p');
   readonly #hintEl = document.createElement('span');
-  readonly #themeBtn = document.createElement('button');
+  readonly #fitBtn = document.createElement('button');
   readonly #zoomBtn = document.createElement('button');
 
-  #shell?: StudioShell;
+  #host?: MeInterHostBridge;
   #bridge?: MeInterWasmBridge;
   #camera?: MeInterCamera;
   #renderer?: MeInterRenderer;
@@ -144,14 +172,25 @@ export class CanvasController {
   #listeners = new Set<(snapshot: CanvasSnapshot) => void>();
   #resizeObserver?: ResizeObserver;
   #nextIdCounter = 1;
+  #isCanvasVisible = () => true;
+  #onToast?: (msg: string, type?: 'info' | 'success' | 'error') => void;
+  #onRequestImagePick?: (onPicked: (file: File) => void) => void;
 
-  constructor() {
+  constructor(opts?: {
+    isActive?: () => boolean;
+    onToast?: (msg: string, type?: 'info' | 'success' | 'error') => void;
+    onRequestImagePick?: (onPicked: (file: File) => void) => void;
+  }) {
+    if (opts?.isActive) this.#isCanvasVisible = opts.isActive;
+    this.#onToast = opts?.onToast;
+    this.#onRequestImagePick = opts?.onRequestImagePick;
+
     this.element.className = 'meinter-canvas';
     this.element.dataset.theme = this.#theme;
 
     this.#viewport.className = 'meinter-viewport';
     this.#viewport.tabIndex = 0;
-    this.#viewport.append(this.#canvas, this.#textLayer.element);
+    this.#viewport.append(this.#canvas, this.#imageLayer.element, this.#textLayer.element);
 
     this.#messageEl.className = 'meinter-canvas-message';
     this.#messageEl.hidden = true;
@@ -162,33 +201,34 @@ export class CanvasController {
     this.#hintEl.className = 'meinter-tool-hint';
     this.#hintEl.textContent = TOOL_HINTS.select;
 
-    this.#themeBtn.type = 'button';
-    this.#themeBtn.textContent = 'Dark';
-    this.#themeBtn.setAttribute('aria-label', 'Toggle canvas background theme');
-    this.#themeBtn.setAttribute('aria-pressed', 'false');
-    this.#themeBtn.addEventListener('click', () => this.toggleTheme());
+    this.#fitBtn.type = 'button';
+    this.#fitBtn.textContent = 'Fit';
+    this.#fitBtn.title = 'Zoom to Fit (Shift+1)';
+    this.#fitBtn.setAttribute('aria-label', 'Zoom to fit page');
+    this.#fitBtn.addEventListener('click', () => this.zoomToFit());
 
     this.#zoomBtn.type = 'button';
     this.#zoomBtn.textContent = '100%';
-    this.#zoomBtn.setAttribute('aria-label', 'Reset canvas zoom');
-    this.#zoomBtn.addEventListener('click', () => this.resetView());
+    this.#zoomBtn.title = 'Reset Zoom to 100% (Shift+0)';
+    this.#zoomBtn.setAttribute('aria-label', 'Reset canvas zoom to 100%');
+    this.#zoomBtn.addEventListener('click', () => this.resetZoom());
 
-    toolbar.append(this.#hintEl, this.#themeBtn, this.#zoomBtn);
+    toolbar.append(this.#hintEl, this.#fitBtn, this.#zoomBtn);
     this.element.append(this.#viewport, this.#messageEl, toolbar);
 
     this.bindEvents();
   }
 
-  async connect(shell: StudioShell): Promise<void> {
-    this.#shell = shell;
+  async connect(host: MeInterHostBridge, initialTemplate: StarterTemplateId = 'design-system'): Promise<void> {
+    this.#host = host;
     try {
       const bridge = await MeInterWasmBridge.create();
       this.#bridge = bridge;
-      seedStarter(bridge);
+      bridge.loadMeInter(buildTemplateJson(initialTemplate));
       this.#doc = bridge.getState();
       this.#layout = bridge.computeLayout();
       this.#camera = bridge.createCamera();
-      this.centerOnStarter();
+      this.fitOnDocument();
 
       try {
         this.#renderer = await bridge.createRenderer(this.#canvas);
@@ -197,7 +237,7 @@ export class CanvasController {
       } catch (renderError) {
         this.element.dataset.renderer = 'offline';
         const reason = renderError instanceof Error ? renderError.message : String(renderError);
-        this.showMessage(`Canvas GPU renderer unavailable (${reason}). Hybrid text layer & engine remain active.`);
+        this.showMessage(`Canvas GPU renderer unavailable (${reason}). Hybrid DOM layer & engine remain active.`);
       }
 
       this.syncCanvasSize();
@@ -222,15 +262,36 @@ export class CanvasController {
     };
   }
 
+  getTheme(): CanvasTheme {
+    return this.#theme;
+  }
+
+  getBackendLabel(): string {
+    return this.#renderer?.backend === 'webgpu'
+      ? 'WebGPU'
+      : this.#renderer?.backend === 'webgl2'
+        ? 'WebGL2'
+        : 'Offline';
+  }
+
   getSnapshot(): CanvasSnapshot | undefined {
     if (!this.#doc || !this.#layout) return undefined;
+    const { pages, activePage } = getDocumentPages(this.#doc);
     return {
       doc: this.#doc,
       layout: this.#layout,
       selection: [...this.#selection],
       dirty: this.#dirtyDoc,
       fileName: this.#fileName,
+      backend: this.getBackendLabel(),
+      zoomPct: Math.round((this.#camera?.state.zoom ?? 1) * 100),
+      activePage,
+      pages,
     };
+  }
+
+  isReady(): boolean {
+    return Boolean(this.#bridge && this.#doc && this.#layout);
   }
 
   dispatch(command: Command): void {
@@ -278,15 +339,18 @@ export class CanvasController {
     this.#marquee = null;
     this.#dirtyDoc = false;
     this.#fileName = fileName ?? null;
-    this.#camera?.reset();
-    this.centerOnDocument();
+    this.fitOnDocument();
     this.updateShellState();
     this.scheduleRender();
     this.notifyListeners();
   }
 
+  loadStarterTemplate(templateId: StarterTemplateId): void {
+    this.loadDocumentJson(buildTemplateJson(templateId), null);
+  }
+
   newDocument(): void {
-    this.loadDocumentJson(EMPTY_MEINTER_DOC, null);
+    this.loadStarterTemplate('blank');
   }
 
   markSaved(fileName?: string | null): void {
@@ -306,17 +370,199 @@ export class CanvasController {
   toggleTheme(): void {
     this.#theme = this.#theme === 'dark' ? 'light' : 'dark';
     this.element.dataset.theme = this.#theme;
-    this.#themeBtn.textContent = this.#theme === 'dark' ? 'Dark' : 'Light';
-    this.#themeBtn.setAttribute('aria-pressed', String(this.#theme === 'light'));
+    this.scheduleRender();
+  }
+
+  resetZoom(): void {
+    if (!this.#camera) return;
+    this.#camera.reset();
+    this.centerOnDocument();
+    this.updateZoomLabel();
     this.scheduleRender();
   }
 
   resetView(): void {
-    if (!this.#camera) return;
-    this.#camera.reset();
-    this.centerOnStarter();
+    this.zoomToFit();
+  }
+
+  zoomToFit(): void {
+    this.fitOnDocument();
     this.updateZoomLabel();
     this.scheduleRender();
+  }
+
+  zoomToSelection(): void {
+    if (!this.#camera || this.#selection.length === 0) {
+      this.zoomToFit();
+      return;
+    }
+    const bounds = this.selectionBounds(this.#selection);
+    if (!bounds) return;
+    this.applyCameraFit(bounds, 64);
+    this.updateZoomLabel();
+    this.scheduleRender();
+  }
+
+  insertArtboardPreset(presetId: ArtboardPresetId): void {
+    if (!this.#doc || !this.#layout) return;
+    const preset = ARTBOARD_PRESETS[presetId];
+    const root = this.#doc.nodes[this.#doc.rootId];
+    let nextX = 0;
+    if (root && root.children.length > 0) {
+      let maxRight = -Infinity;
+      for (const childId of root.children) {
+        const r = this.#layout[childId];
+        if (r) maxRight = Math.max(maxRight, r.x + r.width);
+      }
+      if (Number.isFinite(maxRight)) nextX = Math.round(maxRight + 80);
+    }
+    const id = `artboard-${preset.id}-${Date.now().toString(36)}-${this.#nextIdCounter++}`;
+    this.commitCommand({
+      type: 'CreateNode',
+      node: {
+        id,
+        kind: 'Frame',
+        name: preset.name,
+        x: nextX,
+        y: 0,
+        width: preset.width,
+        height: preset.height,
+        fill: preset.fill,
+        stroke: { color: preset.stroke, width: 1 },
+        radius: preset.radius,
+      },
+    });
+    this.#selection = [id];
+    this.zoomToSelection();
+    this.notifyListeners();
+    this.#onToast?.(`Inserted ${preset.name}`, 'success');
+  }
+
+  // Multi-Page Helpers (Milestone C)
+  createPage(name?: string): void {
+    if (!this.#doc) return;
+    const { pages } = getDocumentPages(this.#doc);
+    const pageNum = pages.length + 1;
+    const pageId = `page-${Date.now().toString(36)}-${this.#nextIdCounter++}`;
+    this.commitCommand({
+      type: 'CreatePage',
+      page_id: pageId,
+      name: name?.trim() || `Page ${pageNum}`,
+    });
+    this.#selection = [];
+    this.fitOnDocument();
+    this.notifyListeners();
+  }
+
+  renamePage(pageId: PageId, name: string): void {
+    const clean = name.trim();
+    if (!clean) return;
+    this.commitCommand({ type: 'RenamePage', page_id: pageId, name: clean });
+  }
+
+  deletePage(pageId: PageId): void {
+    this.commitCommand({ type: 'DeletePage', page_id: pageId });
+    this.#selection = [];
+    this.fitOnDocument();
+    this.notifyListeners();
+  }
+
+  setActivePage(pageId: PageId): void {
+    if (!this.#bridge || !this.#doc) return;
+    this.commitCommand({ type: 'SetActivePage', page_id: pageId });
+    this.#selection = [];
+    this.fitOnDocument();
+    this.notifyListeners();
+  }
+
+  // Component Master / Instance Helpers (Milestone C)
+  createComponent(nodeId?: NodeId): void {
+    const targetId = nodeId ?? this.#selection[0];
+    if (!targetId || !this.#doc) return;
+    const node = this.#doc.nodes[targetId];
+    if (!node || node.kind !== 'Frame') {
+      this.#onToast?.('Select a Frame to create a Component Master', 'info');
+      return;
+    }
+    this.commitCommand({ type: 'CreateComponent', node_id: targetId });
+    this.#onToast?.(`Created component "${node.name}"`, 'success');
+  }
+
+  instantiateComponent(componentId: NodeId): void {
+    if (!this.#doc || !this.#layout) return;
+    const master = this.#doc.nodes[componentId];
+    if (!master) return;
+    const masterRect = this.#layout[componentId];
+    const x = masterRect ? Math.round(masterRect.x + masterRect.width + 48) : 60;
+    const y = masterRect ? Math.round(masterRect.y) : 60;
+    const instanceId = `inst-${Date.now().toString(36)}-${this.#nextIdCounter++}`;
+    this.commitCommand({
+      type: 'InstantiateComponent',
+      component_id: componentId,
+      parent_id: this.#doc.rootId,
+      instance_id: instanceId,
+      x,
+      y,
+    });
+    this.#selection = [instanceId];
+    this.zoomToSelection();
+    this.notifyListeners();
+    this.#onToast?.(`Inserted instance of "${master.name}"`, 'success');
+  }
+
+  detachInstance(nodeId?: NodeId): void {
+    const targetId = nodeId ?? this.#selection[0];
+    if (!targetId) return;
+    this.commitCommand({ type: 'DetachInstance', node_id: targetId });
+    this.#onToast?.('Detached instance into independent Frame', 'info');
+  }
+
+  getComponents(): Node[] {
+    if (!this.#doc) return [];
+    return Object.values(this.#doc.nodes).filter((n) => Boolean(n.componentId) && !n.instanceOf);
+  }
+
+  async insertImageFile(file: File, targetRect?: ComputedRect): Promise<void> {
+    if (!this.#doc) return;
+    if (!file.type.startsWith('image/')) {
+      this.#onToast?.('Unsupported image file. Use PNG, JPG, or WebP.', 'error');
+      return;
+    }
+    try {
+      const dataUrl = await readImageFileAsDataUrl(file);
+      const assetId = `img-${Date.now().toString(36)}-${this.#nextIdCounter++}`;
+      const nodeId = `image-${Date.now().toString(36)}-${this.#nextIdCounter++}`;
+
+      const rect = targetRect ?? { x: 80, y: 80, width: 320, height: 220 };
+      this.commitCommand({ type: 'SetAsset', asset_id: assetId, data_url: dataUrl });
+      this.commitCommand({
+        type: 'CreateNode',
+        node: {
+          id: nodeId,
+          kind: 'Image',
+          name: file.name.replace(/\.[^.]+$/, '') || 'Image',
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.max(40, Math.round(rect.width)),
+          height: Math.max(40, Math.round(rect.height)),
+          radius: 8,
+          image: {
+            assetId,
+            fit: 'cover',
+            alt: file.name,
+          },
+        },
+      });
+      this.#selection = [nodeId];
+      this.chooseTool('select');
+      this.notifyListeners();
+      this.#onToast?.(`Added image "${file.name}"`, 'success');
+    } catch (error) {
+      this.#onToast?.(
+        `Failed to load image: ${error instanceof Error ? error.message : String(error)}`,
+        'error',
+      );
+    }
   }
 
   toggleAutoLayout(): void {
@@ -331,6 +577,10 @@ export class CanvasController {
     });
   }
 
+  relayout(): void {
+    this.syncCanvasSize();
+  }
+
   dispose(): void {
     if (this.#rafId) cancelAnimationFrame(this.#rafId);
     this.#resizeObserver?.disconnect();
@@ -338,19 +588,36 @@ export class CanvasController {
     this.#bridge?.dispose();
   }
 
-  private centerOnStarter(): void {
-    this.centerOnDocument();
+  private getPageContentBounds(): ComputedRect | undefined {
+    if (!this.#layout || !this.#doc) return undefined;
+    const root = this.#doc.nodes[this.#doc.rootId];
+    if (!root || root.children.length === 0) return this.#layout[this.#doc.rootId];
+    return this.selectionBounds(root.children) ?? this.#layout[this.#doc.rootId];
+  }
+
+  private applyCameraFit(bounds: ComputedRect, padding = 48): void {
+    if (!this.#camera) return;
+    const width = this.#viewport.clientWidth || 1100;
+    const height = this.#viewport.clientHeight || 720;
+    const fit = computeFitCamera(bounds, width, height, padding);
+    this.#camera.reset();
+    if (fit.zoom !== 1) {
+      this.#camera.zoomAt(0, 0, fit.zoom);
+    }
+    this.#camera.pan(fit.panX - this.#camera.state.panX, fit.panY - this.#camera.state.panY);
+  }
+
+  private fitOnDocument(): void {
+    const bounds = this.getPageContentBounds();
+    if (bounds) this.applyCameraFit(bounds, 52);
+    this.updateZoomLabel();
   }
 
   private centerOnDocument(): void {
     if (!this.#camera || !this.#layout || !this.#doc) return;
-    const rect = this.#viewport.getBoundingClientRect();
-    const width = rect.width || 960;
-    const height = rect.height || 640;
-    const targetId = this.#layout['specimen']
-      ? 'specimen'
-      : this.#doc.nodes[this.#doc.rootId]?.children[0];
-    const targetRect = targetId ? this.#layout[targetId] : undefined;
+    const width = this.#viewport.clientWidth || 960;
+    const height = this.#viewport.clientHeight || 640;
+    const targetRect = this.getPageContentBounds();
     if (targetRect) {
       const panX = Math.round((width - targetRect.width) / 2 - targetRect.x);
       const panY = Math.round((height - targetRect.height) / 2 - targetRect.y);
@@ -360,10 +627,10 @@ export class CanvasController {
   }
 
   private syncCanvasSize(): void {
-    const rect = this.#viewport.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const width = Math.max(1, Math.floor(rect.width));
-    const height = Math.max(1, Math.floor(rect.height));
+    const width = Math.floor(this.#viewport.clientWidth);
+    const height = Math.floor(this.#viewport.clientHeight);
+    if (width <= 0 || height <= 0) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.#canvas.width = Math.max(1, Math.floor(width * dpr));
     this.#canvas.height = Math.max(1, Math.floor(height * dpr));
     this.#renderer?.resize(width, height, dpr);
@@ -392,20 +659,25 @@ export class CanvasController {
       marquee: this.#marquee,
       guides: this.#guides,
     });
+    this.#imageLayer.frame(this.#doc, activeLayout, this.#camera.state, this.#selection);
     this.#textLayer.frame(this.#doc, activeLayout, this.#camera.state);
   }
 
   private commitCommand(command: Command): void {
     if (!this.#bridge) return;
-    this.#bridge.clearPreview();
-    this.#previewLayout = undefined;
-    this.#doc = this.#bridge.dispatch(command);
-    this.#layout = this.#bridge.computeLayout();
-    this.#selection = this.#selection.filter((id) => Boolean(this.#doc?.nodes[id]));
-    this.#dirtyDoc = true;
-    this.updateShellState();
-    this.scheduleRender();
-    this.notifyListeners();
+    try {
+      this.#bridge.clearPreview();
+      this.#previewLayout = undefined;
+      this.#doc = this.#bridge.dispatch(command);
+      this.#layout = this.#bridge.computeLayout();
+      this.#selection = this.#selection.filter((id) => Boolean(this.#doc?.nodes[id]));
+      this.#dirtyDoc = true;
+      this.updateShellState();
+      this.scheduleRender();
+      this.notifyListeners();
+    } catch (error) {
+      this.#onToast?.(error instanceof Error ? error.message : String(error), 'error');
+    }
   }
 
   private notifyListeners(): void {
@@ -417,21 +689,16 @@ export class CanvasController {
   }
 
   private updateShellState(): void {
-    if (!this.#shell || !this.#doc) return;
-    const backendLabel =
-      this.#renderer?.backend === 'webgpu'
-        ? 'WebGPU'
-        : this.#renderer?.backend === 'webgl2'
-          ? 'WebGL2'
-          : 'Offline';
+    if (!this.#host || !this.#doc) return;
+    const backendLabel = this.getBackendLabel();
     const zoomPct = Math.round((this.#camera?.state.zoom ?? 1) * 100);
     const selCount = this.#selection.length;
     const statusText = selCount
       ? `${backendLabel} · ${zoomPct}% · ${selCount} selected`
       : `${backendLabel} · ${zoomPct}%`;
-    this.#shell.updateStatus('status-msg', statusText);
+    this.#host.updateStatus('status-msg', statusText);
     const docLabel = this.#fileName ?? 'Untitled.meinter';
-    this.#shell.setDocumentTitle(`meInter — ${docLabel}${this.#dirtyDoc ? ' *' : ''}`);
+    this.#host.setDocumentTitle(`${docLabel}${this.#dirtyDoc ? ' *' : ''}`);
     this.updateAutoLayoutButton();
   }
 
@@ -445,13 +712,13 @@ export class CanvasController {
     const canToggle =
       this.#selection.length === 1 &&
       this.#doc?.nodes[this.#selection[0]]?.kind === 'Frame';
-    this.#shell?.setToolDisabled('autolayout', !canToggle);
+    this.#host?.setToolDisabled('autolayout', !canToggle);
   }
 
   private syncToolButtons(): void {
-    const toolIds: CanvasTool[] = ['select', 'frame', 'rect', 'ellipse', 'text'];
+    const toolIds: CanvasTool[] = ['select', 'frame', 'rect', 'ellipse', 'text', 'image'];
     for (const id of toolIds) {
-      this.#shell?.setToolActive(id, this.#tool === id);
+      this.#host?.setToolActive(id, this.#tool === id);
     }
   }
 
@@ -472,7 +739,8 @@ export class CanvasController {
 
   private localPoint(event: MouseEvent | PointerEvent | WheelEvent): [number, number] {
     const rect = this.#viewport.getBoundingClientRect();
-    return [event.clientX - rect.left, event.clientY - rect.top];
+    const scale = getStageScale(this.#viewport);
+    return [(event.clientX - rect.left) / scale, (event.clientY - rect.top) / scale];
   }
 
   private onWheel(event: WheelEvent): void {
@@ -707,13 +975,48 @@ export class CanvasController {
   }
 
   private createNodeFromTool(tool: Exclude<CanvasTool, 'select'>, rect: ComputedRect): void {
-    const kindMap: Record<Exclude<CanvasTool, 'select'>, NodeKind> = {
+    if (tool === 'image') {
+      const targetRect: ComputedRect = {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width > 8 ? rect.width : 280,
+        height: rect.height > 8 ? rect.height : 180,
+      };
+      if (this.#onRequestImagePick) {
+        this.#onRequestImagePick((file) => {
+          void this.insertImageFile(file, targetRect);
+        });
+        this.chooseTool('select');
+        return;
+      }
+      const id = `image-${Date.now().toString(36)}-${this.#nextIdCounter++}`;
+      this.commitCommand({
+        type: 'CreateNode',
+        node: {
+          id,
+          kind: 'Image',
+          name: `Image ${this.#nextIdCounter - 1}`,
+          x: Math.round(targetRect.x),
+          y: Math.round(targetRect.y),
+          width: Math.round(targetRect.width),
+          height: Math.round(targetRect.height),
+          fill: '#1e2026',
+          stroke: { color: '#383a42', width: 1 },
+          radius: 8,
+        },
+      });
+      this.#selection = [id];
+      this.chooseTool('select');
+      return;
+    }
+
+    const kindMap: Record<Exclude<CanvasTool, 'select' | 'image'>, NodeKind> = {
       frame: 'Frame',
       rect: 'Rect',
       ellipse: 'Ellipse',
       text: 'Text',
     };
-    const defaultSize: Record<Exclude<CanvasTool, 'select'>, [number, number]> = {
+    const defaultSize: Record<Exclude<CanvasTool, 'select' | 'image'>, [number, number]> = {
       frame: [360, 240],
       rect: [160, 100],
       ellipse: [100, 100],
@@ -734,15 +1037,15 @@ export class CanvasController {
       height,
       fill:
         tool === 'frame'
-          ? '#20201f'
+          ? '#16171b'
           : tool === 'text'
-            ? (this.#theme === 'dark' ? '#faf2df' : '#292218')
+            ? (this.#theme === 'dark' ? '#e4e4e7' : '#18181b')
             : tool === 'ellipse'
-              ? '#d6aa62'
-              : '#36322c',
+              ? '#a3e635'
+              : '#262830',
       radius: tool === 'frame' ? 14 : tool === 'rect' ? 10 : null,
-      stroke: tool === 'frame' ? '#746046' : null,
-      text: tool === 'text' ? textProps('พิมพ์ข้อความ / Type here', 22, 500, 1.45) : null,
+      stroke: tool === 'frame' ? { color: '#383a42', width: 1 } : null,
+      text: tool === 'text' ? makeTextProps('พิมพ์ข้อความ / Type here', 22, 500, 1.45) : null,
     };
 
     this.commitCommand({ type: 'CreateNode', node: spec });
@@ -759,7 +1062,7 @@ export class CanvasController {
           this.commitCommand({
             type: 'UpdateProps',
             node_id: id,
-            patch: { text: { ...textProps(content), content } },
+            patch: { text: { ...makeTextProps(content), content } },
           });
         });
       }
@@ -789,8 +1092,9 @@ export class CanvasController {
   }
 
   private onKeyDown(event: KeyboardEvent): void {
+    if (!this.#isCanvasVisible()) return;
     const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
       return;
     }
 
@@ -814,6 +1118,24 @@ export class CanvasController {
       return;
     }
 
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    if (event.shiftKey && event.code === 'Digit1') {
+      event.preventDefault();
+      this.zoomToFit();
+      return;
+    }
+    if (event.shiftKey && event.code === 'Digit2') {
+      event.preventDefault();
+      this.zoomToSelection();
+      return;
+    }
+    if (event.shiftKey && event.code === 'Digit0') {
+      event.preventDefault();
+      this.resetZoom();
+      return;
+    }
+
     if (event.key === 'Delete' || event.key === 'Backspace') {
       if (this.#selection.length) {
         event.preventDefault();
@@ -829,6 +1151,7 @@ export class CanvasController {
       case 'r': this.chooseTool('rect'); break;
       case 'o': this.chooseTool('ellipse'); break;
       case 't': this.chooseTool('text'); break;
+      case 'i': this.chooseTool('image'); break;
       case 'a': this.toggleAutoLayout(); break;
       case 'escape':
         this.#selection = [];

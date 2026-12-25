@@ -1,0 +1,146 @@
+/* meInter Studio — Neutral Darkroom Tokens (Chalk Monochrome + Electric Lime) */
+
+:root {
+  color-scheme: dark;
+
+  /* Surface Stepping (Flat, Hairline-Separated, Color-Neutral) */
+  --bg-stage: #0b0c0e;
+  --bg-header: #111215;
+  --bg-panel: #16171b;
+  --bg-raised: #1e2026;
+  --bg-hover: #262830;
+  --bg-active: #23281d;
+  --bg-input: #0f1013;
+
+  /* Hairlines */
+  --border-hairline: #26272c;
+  --border-strong: #383a42;
+  --border-focus: #a3e635;
+
+  /* Chalk Monochrome Ink */
+  --ink-primary: #e4e4e7;
+  --ink-secondary: #a1a1aa;
+  --ink-muted: #71717a;
+  --ink-on-accent: #0f1408;
+
+  /* Accents — Zero Collision Across meApps Suite */
+  --accent-chalk: #e4e4e7;
+  --accent-chalk-hover: #f4f4f5;
+  --accent-lime: #a3e635;
+  --accent-lime-hover: #bef264;
+  --accent-lime-soft: rgba(163, 230, 53, 0.14);
+  --accent-lime-border: rgba(163, 230, 53, 0.45);
+
+  /* Semantic Status */
+  --status-ok: #a3e635;
+  --status-ok-soft: rgba(163, 230, 53, 0.14);
+  --status-warn: #eab308;
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.14);
+
+  /* Typography */
+  --font-display: 'Plus Jakarta Sans', 'IBM Plex Sans Thai', system-ui, sans-serif;
+  --font-body: 'IBM Plex Sans Thai', 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Layout Dimensions */
+  --header-h: 40px;
+  --rail-w: 44px;
+  --status-h: 26px;
+  --left-dock-w: 236px;
+  --right-dock-w: 284px;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 130ms;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-stage);
+  color: var(--ink-primary);
+  font-family: var(--font-body);
+  font-size: 12px;
+  line-height: 1.45;
+  letter-spacing: 0;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+pre,
+code {
+  user-select: text;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  letter-spacing: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Thin dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #32343c transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #32343c;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #464954;
+}
+
+/* MD001 — Keyboard Focus Visibility */
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+/* MD002 — Reduced Motion Compliance */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -24,7 +24,7 @@ jobs:
       - run: npm run build
       - name: Create web archive and provenance
         env:
-          WEB_ASSET: mecraft-medesign-web
+          WEB_ASSET: mecraft-meinter-web
         run: |
           set -euo pipefail
           test -f dist/index.html
@@ -49,7 +49,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: mecraft-medesign-web
+          name: mecraft-meinter-web
           path: web-release/
           if-no-files-found: error
 
@@ -62,7 +62,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: mecraft-medesign-web
+          name: mecraft-meinter-web
           path: web-release
       - name: Publish versioned web assets
         env:

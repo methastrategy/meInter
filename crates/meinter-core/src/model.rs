@@ -2,19 +2,36 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::command::NodePatch;
 use crate::tokens::{TokenOr, TokenRegistry};
 
-pub const SCHEMA_VERSION: &str = "1.0";
+pub const SCHEMA_VERSION: &str = "1.1";
+pub const LEGACY_SCHEMA_VERSION: &str = "1.0";
 pub const FILE_EXTENSION: &str = ".meinter";
 pub type NodeId = String;
+pub type PageId = String;
 pub type Fill = TokenOr<String>;
 pub type Radius = TokenOr<f32>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Page {
+    pub id: PageId,
+    pub name: String,
+    pub root_id: NodeId,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Document {
     pub schema_version: String,
     pub root_id: NodeId,
+    #[serde(default)]
+    pub pages: Vec<Page>,
+    #[serde(default)]
+    pub active_page_id: PageId,
+    #[serde(default)]
+    pub assets: BTreeMap<String, String>,
     #[serde(deserialize_with = "crate::codec::unique_nodes")]
     pub nodes: BTreeMap<NodeId, Node>,
     pub tokens: TokenRegistry,
@@ -23,11 +40,20 @@ pub struct Document {
 impl Default for Document {
     fn default() -> Self {
         let root_id = "root".to_owned();
+        let page_id = "page-1".to_owned();
         let mut root = NodeSpec::new(&root_id, NodeKind::Frame);
+        root.props.name = "Page 1".to_owned();
         root.props.width = 1280.0;
         root.props.height = 720.0;
         Self {
             schema_version: SCHEMA_VERSION.to_owned(),
+            pages: vec![Page {
+                id: page_id.clone(),
+                name: "Page 1".to_owned(),
+                root_id: root_id.clone(),
+            }],
+            active_page_id: page_id,
+            assets: BTreeMap::new(),
             nodes: BTreeMap::from([(root_id.clone(), root.into())]),
             root_id,
             tokens: TokenRegistry::default(),
@@ -100,6 +126,25 @@ pub enum JustifyContent {
     SpaceEvenly,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImageFit {
+    #[default]
+    Cover,
+    Contain,
+    Fill,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageProps {
+    pub asset_id: String,
+    #[serde(default)]
+    pub fit: ImageFit,
+    #[serde(default)]
+    pub alt: String,
+}
+
 /// A color-only stroke uses the default width of one pixel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -143,6 +188,16 @@ pub struct NodeProps {
     pub stroke: Option<Stroke>,
     pub radius: Option<Radius>,
     pub text: Option<TextProps>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageProps>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_id: Option<NodeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_of: Option<NodeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_node_id: Option<NodeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<BTreeMap<NodeId, NodePatch>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

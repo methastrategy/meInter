@@ -83,7 +83,7 @@ export class TokensPanel {
       const swatch = document.createElement('input');
       swatch.type = 'color';
       swatch.className = 'meinter-color-swatch';
-      swatch.value = /^#[0-9a-f]{6}$/i.test(value) ? value : '#d6aa62';
+      swatch.value = /^#[0-9a-f]{6}$/i.test(value) ? value : '#a3e635';
       swatch.addEventListener('change', () => {
         this.#controller.dispatch({
           type: 'SetToken',
@@ -201,10 +201,10 @@ export class TokensPanel {
     const valInput = document.createElement('input');
     valInput.type = 'text';
     valInput.className = 'meinter-input';
-    valInput.value = '#d6aa62';
+    valInput.value = '#a3e635';
 
     groupSelect.addEventListener('change', () => {
-      valInput.value = groupSelect.value === 'color' ? '#d6aa62' : '16';
+      valInput.value = groupSelect.value === 'color' ? '#a3e635' : '16';
     });
 
     const addBtn = document.createElement('button');
@@ -219,7 +219,7 @@ export class TokensPanel {
         return;
       }
       const rawVal = valInput.value.trim();
-      const value = group === 'color' ? (rawVal || '#d6aa62') : Math.max(0, Number(rawVal) || 0);
+      const value = group === 'color' ? (rawVal || '#a3e635') : Math.max(0, Number(rawVal) || 0);
       this.#controller.dispatch({
         type: 'SetToken',
         key: `${group}.${key}`,
