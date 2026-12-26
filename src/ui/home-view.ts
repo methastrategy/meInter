@@ -1,19 +1,19 @@
 /**
- * meIDE-style Home Startup View for meInter Studio.
- * Template launcher, recent documents (localStorage), drag-and-drop import, and quick actions.
+ * meIDE-style Home Startup View for meInter v2 (Hybrid Visual Builder & Code-First Editor).
  */
 
-import { STARTER_TEMPLATES, type StarterTemplateId } from '../canvas/templates.js';
+import { STARTER_TEMPLATES } from '../code-engine/templates.js';
+import type { BuilderTemplateId } from '../code-engine/types.js';
 
-export interface RecentDocumentEntry {
+export interface RecentWorkspaceEntry {
   id: string;
   name: string;
+  mode: 'builder' | 'code-first';
+  entryFile: string;
   updatedAt: number;
-  nodeCount: number;
-  snapshotJson?: string;
 }
 
-export const RECENT_STORAGE_KEY = 'meinter.recent.v1';
+export const RECENT_STORAGE_KEY = 'meinter.v2.recent';
 const MAX_RECENT_ITEMS = 8;
 
 function safeStorage(): Storage | null {
@@ -24,9 +24,9 @@ function safeStorage(): Storage | null {
   }
 }
 
-export function loadRecentDocuments(
+export function loadRecentWorkspaces(
   storage: Pick<Storage, 'getItem'> | null = safeStorage(),
-): RecentDocumentEntry[] {
+): RecentWorkspaceEntry[] {
   if (!storage) return [];
   try {
     const raw = storage.getItem(RECENT_STORAGE_KEY);
@@ -34,245 +34,148 @@ export function loadRecentDocuments(
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
-      (item): item is RecentDocumentEntry =>
-        Boolean(item) &&
-        typeof item.id === 'string' &&
-        typeof item.name === 'string' &&
-        typeof item.updatedAt === 'number',
+      (item): item is RecentWorkspaceEntry =>
+        Boolean(item) && typeof item.id === 'string' && typeof item.name === 'string',
     );
   } catch {
     return [];
   }
 }
 
-export function recordRecentDocument(
-  entry: Omit<RecentDocumentEntry, 'id' | 'updatedAt'> & { id?: string; updatedAt?: number },
+export function recordRecentWorkspace(
+  entry: Omit<RecentWorkspaceEntry, 'updatedAt'> & { updatedAt?: number },
   storage: Pick<Storage, 'getItem' | 'setItem'> | null = safeStorage(),
-): RecentDocumentEntry[] {
-  const existing = loadRecentDocuments(storage);
-  const id = entry.id ?? `doc:${entry.name.toLowerCase()}`;
-  // Skip storing multi-megabyte base64 snapshots to respect localStorage quota cleanly.
-  const snapshotJson =
-    entry.snapshotJson && entry.snapshotJson.length <= 262_144 ? entry.snapshotJson : undefined;
-  const next: RecentDocumentEntry[] = [
-    {
-      id,
-      name: entry.name,
-      nodeCount: entry.nodeCount,
-      updatedAt: entry.updatedAt ?? Date.now(),
-      snapshotJson,
-    },
-    ...existing.filter((item) => item.id !== id && item.name !== entry.name),
+): RecentWorkspaceEntry[] {
+  const existing = loadRecentWorkspaces(storage);
+  const next: RecentWorkspaceEntry[] = [
+    { ...entry, updatedAt: entry.updatedAt ?? Date.now() },
+    ...existing.filter((item) => item.id !== entry.id),
   ].slice(0, MAX_RECENT_ITEMS);
 
   if (storage) {
     try {
       storage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
     } catch {
-      /* ignore storage quota failures */
+      /* ignore quota failures */
     }
   }
   return next;
 }
 
 export interface HomeViewActions {
-  onNewTemplate: (templateId: StarterTemplateId) => void;
-  onOpenFile: () => void;
+  onNewTemplate: (templateId: BuilderTemplateId) => void;
+  onAttachRepo: () => void;
   onResumeActive: () => void;
-  onOpenRecent: (entry: RecentDocumentEntry) => void;
-  onDropFiles: (files: File[]) => void;
-  hasActiveDocument: () => boolean;
-  getActiveFileLabel: () => string;
-}
-
-function buildWireframeMarkup(wireClass: string): string {
-  if (wireClass === 'is-tokens') {
-    return `<div class="mi-template-wire is-tokens">
-      <div class="mi-wire-swatch"></div>
-      <div class="mi-wire-swatch is-chalk"></div>
-      <div class="mi-wire-swatch is-lime"></div>
-      <div class="mi-wire-swatch"></div>
-      <div class="mi-wire-swatch"></div>
-      <div class="mi-wire-swatch"></div>
-    </div>`;
-  }
-  return `<div class="mi-template-wire ${wireClass}">
-    <div class="mi-wire-bar is-accent" style="width: 48%"></div>
-    <div class="mi-wire-bar" style="width: 82%"></div>
-    <div class="mi-wire-block"></div>
-  </div>`;
+  hasActiveWorkspace: () => boolean;
+  getActiveLabel: () => string;
 }
 
 export class HomeView {
   readonly element = document.createElement('section');
   readonly #actions: HomeViewActions;
+  readonly #recentList = document.createElement('div');
+  readonly #resumeBtn = document.createElement('button');
 
   constructor(actions: HomeViewActions) {
     this.#actions = actions;
     this.element.className = 'mi-home';
     this.element.setAttribute('aria-label', 'meInter Home');
-    this.bindDrop();
-    this.render();
-  }
 
-  render(): void {
-    const recents = loadRecentDocuments();
-    const hasActive = this.#actions.hasActiveDocument();
-    const activeLabel = this.#actions.getActiveFileLabel();
+    const inner = document.createElement('div');
+    inner.className = 'mi-home-inner';
 
-    this.element.innerHTML = '';
-    const container = document.createElement('div');
-    container.className = 'mi-home-container';
-
-    // Hero
     const hero = document.createElement('header');
     hero.className = 'mi-home-hero';
     hero.innerHTML = `
-      <div class="mi-home-hero-copy">
-        <span class="mi-home-eyebrow">meInter Studio · Rust / WASM Engine v1.1</span>
-        <h1 class="mi-home-title">Design systems in neutral precision.</h1>
-        <p class="mi-home-subtitle">100% local RAM prototyping with multi-page flows, components, Thai/Latin type, and SVG/HTML/Tailwind export.</p>
+      <div>
+        <span class="mi-home-eyebrow">Code-First Studio · v2.0</span>
+        <h1 class="mi-home-title">meInter</h1>
+        <p class="mi-home-subtitle">Visual Builder &amp; Code-First UI Editor. One single source of truth — real HTML, TSX, and Tailwind code patched safely on disk or in-memory VFS.</p>
       </div>
     `;
-    const actions = document.createElement('div');
-    actions.className = 'mi-home-actions';
 
-    if (hasActive) {
-      const resumeBtn = document.createElement('button');
-      resumeBtn.type = 'button';
-      resumeBtn.className = 'mi-btn mi-btn-lime';
-      resumeBtn.textContent = `Resume ${activeLabel}`;
-      resumeBtn.addEventListener('click', () => this.#actions.onResumeActive());
-      actions.append(resumeBtn);
-    }
+    const heroActions = document.createElement('div');
+    heroActions.className = 'mi-home-hero-actions';
 
-    const newBtn = document.createElement('button');
-    newBtn.type = 'button';
-    newBtn.className = 'mi-btn mi-btn-chalk';
-    newBtn.textContent = '+ New Blank Canvas';
-    newBtn.addEventListener('click', () => this.#actions.onNewTemplate('blank'));
+    const attachBtn = document.createElement('button');
+    attachBtn.type = 'button';
+    attachBtn.className = 'mi-btn mi-btn-primary';
+    attachBtn.textContent = 'Attach Existing Repo…';
+    attachBtn.addEventListener('click', () => this.#actions.onAttachRepo());
 
-    const openBtn = document.createElement('button');
-    openBtn.type = 'button';
-    openBtn.className = 'mi-btn';
-    openBtn.textContent = 'Open .meinter…';
-    openBtn.addEventListener('click', () => this.#actions.onOpenFile());
+    this.#resumeBtn.type = 'button';
+    this.#resumeBtn.className = 'mi-btn mi-btn-secondary';
+    this.#resumeBtn.textContent = 'Resume Workspace';
+    this.#resumeBtn.hidden = true;
+    this.#resumeBtn.addEventListener('click', () => this.#actions.onResumeActive());
 
-    actions.append(newBtn, openBtn);
-    hero.append(actions);
-    container.append(hero);
+    heroActions.append(attachBtn, this.#resumeBtn);
+    hero.append(heroActions);
+    inner.append(hero);
 
-    // Templates Section
+    // Builder Starter Templates
     const tplSec = document.createElement('section');
-    tplSec.innerHTML = `
-      <div class="mi-home-section-head">
-        <h2 class="mi-home-section-title">Start from a Template</h2>
-        <span class="mi-home-section-meta">${STARTER_TEMPLATES.length} presets · Chalk & Lime tokens</span>
-      </div>
-    `;
-    const tplGrid = document.createElement('div');
-    tplGrid.className = 'mi-template-grid';
+    tplSec.innerHTML = `<h2 class="mi-home-section-title">Start from Scratch (Builder Mode)</h2>`;
+    const grid = document.createElement('div');
+    grid.className = 'mi-template-grid';
 
     for (const tpl of STARTER_TEMPLATES) {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'mi-template-card';
-      card.dataset.templateId = tpl.id;
       card.innerHTML = `
-        <div class="mi-template-thumb">${buildWireframeMarkup(tpl.wireClass)}</div>
-        <strong>${tpl.title}</strong>
-        <span>${tpl.description}</span>
-        <span class="mi-template-size">${tpl.dimensions}</span>
+        <div class="mi-template-wire">
+          <div style="display:flex;flex-direction:column;gap:6px;width:100%;padding:12px;">
+            <span style="display:inline-block;width:44px;height:8px;border-radius:99px;background:var(--accent-lime);opacity:.9;"></span>
+            <span style="display:block;width:80%;height:12px;border-radius:4px;background:var(--ink-primary);opacity:.75;"></span>
+            <span style="display:block;width:62%;height:8px;border-radius:4px;background:var(--ink-muted);opacity:.6;"></span>
+            <span style="display:inline-block;margin-top:4px;width:68px;height:18px;border-radius:5px;background:var(--accent-lime);"></span>
+          </div>
+        </div>
+        <div class="mi-template-meta">
+          <strong>${tpl.title}</strong>
+          <span>${tpl.subtitle}</span>
+        </div>
       `;
       card.addEventListener('click', () => this.#actions.onNewTemplate(tpl.id));
-      tplGrid.append(card);
+      grid.append(card);
     }
-    tplSec.append(tplGrid);
-    container.append(tplSec);
+    tplSec.append(grid);
+    inner.append(tplSec);
 
-    // Bottom Grid: Recent Documents + Quick Import
-    const bottom = document.createElement('div');
-    bottom.className = 'mi-home-bottom-grid';
+    // Recent Workspaces
+    const recentSec = document.createElement('section');
+    recentSec.innerHTML = `<h2 class="mi-home-section-title">Recent Workspaces</h2>`;
+    this.#recentList.className = 'mi-recent-list';
+    recentSec.append(this.#recentList);
+    inner.append(recentSec);
 
-    const recentCard = document.createElement('section');
-    recentCard.className = 'mi-card';
-    recentCard.innerHTML = `
-      <div class="mi-home-section-head" style="margin-bottom: 0;">
-        <h2 class="mi-home-section-title">Recent Documents</h2>
-        <span class="mi-home-section-meta">${recents.length} stored locally</span>
-      </div>
-    `;
-    if (recents.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'mi-empty-box';
-      empty.textContent = 'No recent files yet. Open a .meinter file or save a document to pin it here.';
-      recentCard.append(empty);
-    } else {
-      const list = document.createElement('div');
-      list.className = 'mi-recent-list';
-      for (const entry of recents) {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = 'mi-recent-row';
-        const stamp = new Date(entry.updatedAt).toLocaleString('en-GB', {
-          month: 'short',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-        const meta = document.createElement('span');
-        meta.className = 'mi-recent-meta';
-        const nameEl = document.createElement('strong');
-        nameEl.textContent = entry.name;
-        const subEl = document.createElement('small');
-        subEl.textContent = `${entry.nodeCount} layers · ${stamp}`;
-        meta.append(nameEl, subEl);
-        const badge = document.createElement('span');
-        badge.className = 'mi-home-section-meta';
-        badge.textContent = entry.snapshotJson ? 'Open' : 'Pick file';
-        row.append(meta, badge);
-        row.addEventListener('click', () => this.#actions.onOpenRecent(entry));
-        list.append(row);
-      }
-      recentCard.append(list);
-    }
-
-    const importCard = document.createElement('section');
-    importCard.className = 'mi-card';
-    importCard.innerHTML = `
-      <div class="mi-home-section-head" style="margin-bottom: 0;">
-        <h2 class="mi-home-section-title">Local Import & Specs</h2>
-        <span class="mi-home-section-meta">Zero-cloud RAM</span>
-      </div>
-      <div class="mi-drop-box">
-        <strong>Drag &amp; drop a .meinter or .json file here</strong>
-        <span>Supports backward-compatible schema v1.0 → v1.1 auto-upgrade, Multi-Page trees, Component Masters/Instances, and embedded Image layers.</span>
-      </div>
-      <div class="mi-shortcut-row"><span>Command Palette</span><kbd>Ctrl+K</kbd></div>
-      <div class="mi-shortcut-row"><span>Zoom to Fit / Selection</span><kbd>Shift+1 / Shift+2</kbd></div>
-      <div class="mi-shortcut-row"><span>Export SVG / PNG / HTML / Tailwind</span><kbd>Ctrl+Shift+E</kbd></div>
-    `;
-
-    bottom.append(recentCard, importCard);
-    container.append(bottom);
-    this.element.append(container);
+    this.element.append(inner);
+    this.refresh();
   }
 
-  private bindDrop(): void {
-    this.element.addEventListener('dragover', (event) => {
-      event.preventDefault();
-      this.element.classList.add('is-drag-over');
-    });
-    this.element.addEventListener('dragleave', (event) => {
-      if (event.target === this.element) {
-        this.element.classList.remove('is-drag-over');
-      }
-    });
-    this.element.addEventListener('drop', (event) => {
-      event.preventDefault();
-      this.element.classList.remove('is-drag-over');
-      const files = Array.from(event.dataTransfer?.files ?? []);
-      if (files.length > 0) this.#actions.onDropFiles(files);
-    });
+  refresh(): void {
+    const hasActive = this.#actions.hasActiveWorkspace();
+    this.#resumeBtn.hidden = !hasActive;
+    if (hasActive) {
+      this.#resumeBtn.textContent = `Resume ${this.#actions.getActiveLabel()}`;
+    }
+
+    const recent = loadRecentWorkspaces();
+    this.#recentList.innerHTML = '';
+    if (recent.length === 0) {
+      this.#recentList.innerHTML = `<p style="margin:0;color:var(--ink-muted);font-size:12px;">No recent workspaces yet. Open a Builder starter or attach a local repo.</p>`;
+      return;
+    }
+
+    for (const entry of recent) {
+      const row = document.createElement('div');
+      row.className = 'mi-recent-row';
+      row.innerHTML = `
+        <strong>${entry.name}</strong>
+        <span>${entry.mode === 'builder' ? 'Builder' : 'Code-First'} · ${entry.entryFile}</span>
+      `;
+      this.#recentList.append(row);
+    }
   }
 }

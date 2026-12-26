@@ -1,28 +1,38 @@
 /**
  * @file meInter
- * meInter — UI/UX Prototyping & Design Systems
+ * meInter — Hybrid Visual Builder & Code-First UI Editor
  * Part of meApps Creative & Document Suite
  */
 
 import { MeInterApp } from './ui/app-shell.js';
 
 export { MeInterApp } from './ui/app-shell.js';
-export { MeInterWasmBridge } from './engine/wasm-bridge.js';
-export type { MeInterRenderer } from './engine/wasm-bridge.js';
-export type * from './engine/meinter-types.js';
+export type * from './code-engine/types.js';
+export { mergeClasses, extractClassTokens } from './code-engine/tailwind-patch.js';
+export {
+  patchJsxClasses,
+  patchJsxText,
+  insertJsxBlock,
+  patchHtmlClasses,
+  patchHtmlText,
+  insertHtmlBlock,
+  createUnifiedDiff,
+} from './code-engine/ast-patcher.js';
+export { buildAiContext, formatAiContextMarkdown } from './code-engine/ai-context.js';
+export { CommandHistory } from './code-engine/history.js';
+export { VirtualWorkspace } from './code-engine/vfs.js';
 
 export const APP_METADATA = {
   id: 'meinter',
   name: 'meInter',
-  title: 'meInter — UI/UX Prototyping & Design Systems',
-  tagline: 'UI/UX Prototyping & Design Systems',
+  title: 'meInter — Hybrid Visual Builder & Code-First UI Editor',
+  tagline: 'Hybrid Visual Builder & Code-First UI Editor',
   route: '/meinter/',
-  category: 'VECTOR_DESIGN',
-  version: '1.1.0',
-  status: 'production',
-  inspiredBy: 'Figma / Penpot (penpot/penpot)',
-  supportedExtensions: ['.meinter', '.design', '.fig', '.penpot'],
-  privacyInvariant: '100% In-Device RAM Privacy (Zero-Cloud Upload)',
+  category: 'UI_CODE_EDITOR',
+  version: '2.0.0',
+  status: 'active',
+  supportedExtensions: ['.html', '.tsx', '.jsx', '.css'],
+  privacyInvariant: '100% Local Source-First Privacy (Zero-Cloud Upload)',
 } as const;
 
 export function getAppInfo() {

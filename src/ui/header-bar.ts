@@ -1,10 +1,10 @@
 /**
  * Unified 40px Frameless Studio Header Bar (`decorations: false`).
- * Displays meInter mark, File/Edit menus, document title & dirty dot,
- * centered tool pill bar (Canvas view), command palette trigger, Export CTA, and native window controls.
+ * Code-First edition: Mode badge, Select/Insert/Preview pills, Viewport presets,
+ * Undo/Redo, Command Palette, Copy AI Context CTA, and native window controls.
  */
 
-import type { CanvasTool } from '../canvas/canvas-controller.js';
+import type { EditorToolMode, ViewportPresetId, WorkspaceMode } from '../code-engine/types.js';
 import {
   ICON_WIN_CLOSE,
   ICON_WIN_MAX,
@@ -23,13 +23,12 @@ export interface MenuEntry {
 export interface HeaderBarActions {
   fileMenu: MenuEntry[];
   editMenu: MenuEntry[];
-  onToolSelect: (tool: CanvasTool) => void;
-  onToggleAutoLayout: () => void;
+  onToolSelect: (mode: EditorToolMode) => void;
+  onViewportSelect: (preset: ViewportPresetId) => void;
   onUndo: () => void;
   onRedo: () => void;
   onOpenPalette: () => void;
-  onToggleTheme: () => void;
-  onExport: () => void;
+  onCopyAiContext: () => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
@@ -38,20 +37,25 @@ export interface HeaderBarActions {
 export interface HeaderBarHandle {
   element: HTMLElement;
   setTitle: (title: string, dirty: boolean) => void;
+  setModeBadge: (mode: WorkspaceMode) => void;
   setMaximized: (maximized: boolean) => void;
   setToolsVisible: (visible: boolean) => void;
-  setToolActive: (toolId: string, active: boolean) => void;
-  setToolDisabled: (toolId: string, disabled: boolean) => void;
-  setThemeLabel: (theme: 'dark' | 'light') => void;
+  setActiveTool: (mode: EditorToolMode) => void;
+  setActiveViewport: (preset: ViewportPresetId) => void;
+  setUndoRedoState: (canUndo: boolean, canRedo: boolean) => void;
 }
 
-const TOOL_ITEMS: ReadonlyArray<{ id: CanvasTool; label: string; key: string }> = [
+const TOOL_ITEMS: ReadonlyArray<{ id: EditorToolMode; label: string; key: string }> = [
   { id: 'select', label: 'Select', key: 'V' },
-  { id: 'frame', label: 'Frame', key: 'F' },
-  { id: 'rect', label: 'Rect', key: 'R' },
-  { id: 'ellipse', label: 'Ellipse', key: 'O' },
-  { id: 'text', label: 'Text', key: 'T' },
-  { id: 'image', label: 'Image', key: 'I' },
+  { id: 'insert', label: 'Insert', key: 'I' },
+  { id: 'preview', label: 'Preview', key: 'P' },
+];
+
+const VP_ITEMS: ReadonlyArray<{ id: ViewportPresetId; label: string }> = [
+  { id: 'mobile', label: '390' },
+  { id: 'tablet', label: '768' },
+  { id: 'desktop', label: '1280' },
+  { id: 'full', label: 'Full' },
 ];
 
 export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
@@ -59,7 +63,7 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   header.className = 'mi-header';
   header.setAttribute('data-tauri-drag-region', 'true');
 
-  // Left: Brand + Menus + Title
+  // Left: Brand + Menus + Title + Mode badge
   const left = document.createElement('div');
   left.className = 'mi-header-left';
   left.setAttribute('data-tauri-drag-region', 'true');
@@ -75,88 +79,99 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   const sep = document.createElement('span');
   sep.className = 'mi-sep-v';
 
+  const modeBadge = document.createElement('span');
+  modeBadge.className = 'mi-mode-badge';
+  modeBadge.textContent = 'Builder';
+
   const titleEl = document.createElement('span');
   titleEl.className = 'mi-proj-title';
   titleEl.setAttribute('data-tauri-drag-region', 'true');
-  titleEl.textContent = 'Untitled.meinter';
+  titleEl.textContent = 'Untitled';
 
   const dirtyDot = document.createElement('span');
   dirtyDot.className = 'mi-dirty-dot';
-  dirtyDot.title = 'Unsaved changes';
+  dirtyDot.title = 'Unsaved edits';
   dirtyDot.hidden = true;
 
-  left.append(brand, fileMenu.wrap, editMenu.wrap, sep, titleEl, dirtyDot);
+  left.append(brand, fileMenu.wrap, editMenu.wrap, sep, modeBadge, titleEl, dirtyDot);
 
-  // Center: Tool Pill Bar
-  const center = document.createElement('nav');
+  // Center: Tool mode pills + Viewport presets
+  const center = document.createElement('div');
   center.className = 'mi-header-center';
-  center.setAttribute('aria-label', 'Canvas tools');
+  center.setAttribute('data-tauri-drag-region', 'true');
 
-  const toolButtons = new Map<string, HTMLButtonElement>();
+  const toolGroup = document.createElement('div');
+  toolGroup.className = 'mi-tool-pills';
+  const toolBtns = new Map<EditorToolMode, HTMLButtonElement>();
   for (const item of TOOL_ITEMS) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `mi-btn-tool${item.id === 'select' ? ' is-active' : ''}`;
-    btn.dataset.toolId = item.id;
-    btn.innerHTML = `<span>${item.label}</span><kbd>${item.key}</kbd>`;
+    btn.className = 'mi-tool-pill';
+    btn.textContent = item.label;
+    btn.title = `${item.label} (${item.key})`;
     btn.addEventListener('click', () => actions.onToolSelect(item.id));
-    toolButtons.set(item.id, btn);
-    center.append(btn);
+    toolBtns.set(item.id, btn);
+    toolGroup.append(btn);
   }
 
-  const autoLayoutBtn = document.createElement('button');
-  autoLayoutBtn.type = 'button';
-  autoLayoutBtn.className = 'mi-btn-tool';
-  autoLayoutBtn.dataset.toolId = 'autolayout';
-  autoLayoutBtn.disabled = true;
-  autoLayoutBtn.innerHTML = `<span>Auto-Layout</span><kbd>A</kbd>`;
-  autoLayoutBtn.addEventListener('click', () => actions.onToggleAutoLayout());
-  toolButtons.set('autolayout', autoLayoutBtn);
-  center.append(autoLayoutBtn);
+  const vpGroup = document.createElement('div');
+  vpGroup.className = 'mi-viewport-pills';
+  const vpBtns = new Map<ViewportPresetId, HTMLButtonElement>();
+  for (const vp of VP_ITEMS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mi-vp-btn';
+    btn.textContent = vp.label;
+    btn.title = `Viewport ${vp.label}`;
+    btn.addEventListener('click', () => actions.onViewportSelect(vp.id));
+    vpBtns.set(vp.id, btn);
+    vpGroup.append(btn);
+  }
 
-  // Right: Actions + Window controls
+  center.append(toolGroup, vpGroup);
+
+  // Right: Undo/Redo, Palette, Copy AI Context, Window Controls
   const right = document.createElement('div');
   right.className = 'mi-header-right';
+  right.setAttribute('data-tauri-drag-region', 'true');
 
-  const undoBtn = makeHeaderBtn('↶', 'mi-btn mi-btn-ghost mi-btn-sm', 'Undo (Ctrl+Z)', actions.onUndo);
-  const redoBtn = makeHeaderBtn('↷', 'mi-btn mi-btn-ghost mi-btn-sm', 'Redo (Ctrl+Shift+Z)', actions.onRedo);
+  const undoBtn = document.createElement('button');
+  undoBtn.type = 'button';
+  undoBtn.className = 'mi-btn mi-btn-ghost mi-btn-sm';
+  undoBtn.textContent = 'Undo';
+  undoBtn.title = 'Undo (Ctrl+Z)';
+  undoBtn.addEventListener('click', actions.onUndo);
 
-  const cmdBtn = document.createElement('button');
-  cmdBtn.type = 'button';
-  cmdBtn.className = 'mi-cmd-trigger';
-  cmdBtn.title = 'Open Command Palette (Ctrl+K)';
-  cmdBtn.innerHTML = `<span>Commands</span><kbd>Ctrl+K</kbd>`;
-  cmdBtn.addEventListener('click', actions.onOpenPalette);
+  const redoBtn = document.createElement('button');
+  redoBtn.type = 'button';
+  redoBtn.className = 'mi-btn mi-btn-ghost mi-btn-sm';
+  redoBtn.textContent = 'Redo';
+  redoBtn.title = 'Redo (Ctrl+Shift+Z)';
+  redoBtn.addEventListener('click', actions.onRedo);
 
-  const themeBtn = makeHeaderBtn('Dark', 'mi-btn mi-btn-sm', 'Toggle canvas background theme', actions.onToggleTheme);
-  const exportBtn = makeHeaderBtn('Export', 'mi-btn mi-btn-chalk mi-btn-sm', 'Export SVG / PNG / HTML / Tailwind (Ctrl+Shift+E)', actions.onExport);
+  const paletteBtn = document.createElement('button');
+  paletteBtn.type = 'button';
+  paletteBtn.className = 'mi-btn mi-btn-secondary mi-btn-sm';
+  paletteBtn.textContent = 'Ctrl+K';
+  paletteBtn.title = 'Command Palette (Ctrl+K)';
+  paletteBtn.addEventListener('click', actions.onOpenPalette);
 
-  const winCtrls = document.createElement('div');
-  winCtrls.className = 'mi-win-controls';
-  winCtrls.setAttribute('role', 'group');
-  winCtrls.setAttribute('aria-label', 'Window controls');
+  const aiBtn = document.createElement('button');
+  aiBtn.type = 'button';
+  aiBtn.className = 'mi-btn mi-btn-primary mi-btn-sm';
+  aiBtn.textContent = 'AI Context';
+  aiBtn.title = 'Copy AI Context for selected node (Ctrl+Shift+C)';
+  aiBtn.addEventListener('click', actions.onCopyAiContext);
 
-  const minBtn = makeWinBtn(ICON_WIN_MIN, 'Minimize', '', actions.onMinimize);
-  const maxBtn = makeWinBtn(ICON_WIN_RESTORE, 'Restore window', '', actions.onToggleMaximize);
-  const closeBtn = makeWinBtn(ICON_WIN_CLOSE, 'Close', 'is-close', actions.onClose);
-  winCtrls.append(minBtn, maxBtn, closeBtn);
+  const winSep = document.createElement('span');
+  winSep.className = 'mi-sep-v';
 
-  right.append(undoBtn, redoBtn, cmdBtn, themeBtn, exportBtn, winCtrls);
+  const minBtn = makeWinBtn('Minimize', ICON_WIN_MIN, actions.onMinimize);
+  const maxBtn = makeWinBtn('Maximize', ICON_WIN_MAX, actions.onToggleMaximize);
+  const closeBtn = makeWinBtn('Close', ICON_WIN_CLOSE, actions.onClose, 'is-close');
+
+  right.append(undoBtn, redoBtn, paletteBtn, aiBtn, winSep, minBtn, maxBtn, closeBtn);
   header.append(left, center, right);
-
-  // Close open menus on outside click / Escape
-  const closeMenus = () => {
-    fileMenu.close();
-    editMenu.close();
-  };
-  document.addEventListener('pointerdown', (ev) => {
-    if (!(ev.target instanceof Node) || (!fileMenu.wrap.contains(ev.target) && !editMenu.wrap.contains(ev.target))) {
-      closeMenus();
-    }
-  });
-  window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') closeMenus();
-  });
 
   return {
     element: header,
@@ -164,50 +179,46 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
       titleEl.textContent = title;
       dirtyDot.hidden = !dirty;
     },
+    setModeBadge(mode) {
+      modeBadge.textContent = mode === 'builder' ? 'Builder' : 'Code-First';
+    },
     setMaximized(maximized) {
       maxBtn.innerHTML = maximized ? ICON_WIN_RESTORE : ICON_WIN_MAX;
-      maxBtn.title = maximized ? 'Restore window' : 'Maximize window';
+      maxBtn.title = maximized ? 'Restore' : 'Maximize';
       maxBtn.setAttribute('aria-label', maxBtn.title);
-      maxBtn.setAttribute('aria-pressed', String(maximized));
     },
     setToolsVisible(visible) {
-      center.classList.toggle('is-hidden', !visible);
+      center.hidden = !visible;
     },
-    setToolActive(toolId, active) {
-      const btn = toolButtons.get(toolId);
-      if (!btn) return;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-pressed', String(active));
+    setActiveTool(mode) {
+      for (const [k, btn] of toolBtns) btn.classList.toggle('is-active', k === mode);
     },
-    setToolDisabled(toolId, disabled) {
-      const btn = toolButtons.get(toolId);
-      if (btn) btn.disabled = disabled;
+    setActiveViewport(preset) {
+      for (const [k, btn] of vpBtns) btn.classList.toggle('is-active', k === preset);
     },
-    setThemeLabel(theme) {
-      themeBtn.textContent = theme === 'dark' ? 'Dark' : 'Light';
+    setUndoRedoState(canUndo, canRedo) {
+      undoBtn.disabled = !canUndo;
+      redoBtn.disabled = !canRedo;
     },
   };
 }
 
-function makeHeaderBtn(label: string, className: string, title: string, onClick: () => void): HTMLButtonElement {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = className;
-  btn.textContent = label;
-  btn.title = title;
-  btn.setAttribute('aria-label', title);
-  btn.addEventListener('click', onClick);
-  return btn;
-}
-
-function makeWinBtn(svg: string, title: string, extraClass: string, onClick: () => void): HTMLButtonElement {
+function makeWinBtn(
+  label: string,
+  svg: string,
+  onClick: () => void,
+  extraClass = '',
+): HTMLButtonElement {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = `mi-win-btn${extraClass ? ` ${extraClass}` : ''}`;
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
   btn.innerHTML = svg;
-  btn.title = title;
-  btn.setAttribute('aria-label', title);
-  btn.addEventListener('click', onClick);
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    onClick();
+  });
   return btn;
 }
 
@@ -217,18 +228,18 @@ function buildDropdownMenu(label: string, entries: MenuEntry[]) {
 
   const trigger = document.createElement('button');
   trigger.type = 'button';
-  trigger.className = 'mi-btn mi-btn-ghost mi-btn-sm';
+  trigger.className = 'mi-menu-trigger';
   trigger.textContent = label;
   trigger.setAttribute('aria-haspopup', 'menu');
   trigger.setAttribute('aria-expanded', 'false');
 
-  const popover = document.createElement('div');
-  popover.className = 'mi-menu-popover';
-  popover.setAttribute('role', 'menu');
-  popover.hidden = true;
+  const menu = document.createElement('div');
+  menu.className = 'mi-menu-popup';
+  menu.setAttribute('role', 'menu');
+  menu.hidden = true;
 
   const close = () => {
-    popover.hidden = true;
+    menu.hidden = true;
     trigger.setAttribute('aria-expanded', 'false');
   };
 
@@ -236,35 +247,33 @@ function buildDropdownMenu(label: string, entries: MenuEntry[]) {
     if (entry.divider) {
       const div = document.createElement('div');
       div.className = 'mi-menu-divider';
-      popover.append(div);
+      menu.append(div);
       continue;
     }
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'mi-menu-item';
     item.setAttribute('role', 'menuitem');
-    const lbl = document.createElement('span');
-    lbl.textContent = entry.label;
-    item.append(lbl);
-    if (entry.shortcut) {
-      const kbd = document.createElement('kbd');
-      kbd.textContent = entry.shortcut;
-      item.append(kbd);
-    }
+    item.innerHTML = `<span>${entry.label}</span>${entry.shortcut ? `<kbd>${entry.shortcut}</kbd>` : ''}`;
     item.addEventListener('click', () => {
       close();
       entry.action?.();
     });
-    popover.append(item);
+    menu.append(item);
   }
 
-  trigger.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    const open = popover.hidden;
-    popover.hidden = !open;
-    trigger.setAttribute('aria-expanded', String(open));
+  trigger.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opening = menu.hidden;
+    document.querySelectorAll('.mi-menu-popup').forEach((el) => ((el as HTMLElement).hidden = true));
+    menu.hidden = !opening;
+    trigger.setAttribute('aria-expanded', String(opening));
   });
 
-  wrap.append(trigger, popover);
+  document.addEventListener('click', (e) => {
+    if (!wrap.contains(e.target as Node)) close();
+  });
+
+  wrap.append(trigger, menu);
   return { wrap, close };
 }

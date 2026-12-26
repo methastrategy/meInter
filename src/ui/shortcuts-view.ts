@@ -1,51 +1,44 @@
 /**
- * Full-canvas Keyboard Shortcuts reference view (matching meIDE rail view pattern).
+ * Full-canvas Keyboard Shortcuts reference view for meInter v2 Code-First Editor.
  */
 
 const SHORTCUT_GROUPS: ReadonlyArray<{ title: string; items: ReadonlyArray<[string, string]> }> = [
   {
-    title: 'Tools',
+    title: 'Editor Modes',
     items: [
-      ['Select Tool', 'V'],
-      ['Frame / Artboard', 'F'],
-      ['Rectangle', 'R'],
-      ['Ellipse', 'O'],
-      ['Text Layer', 'T'],
-      ['Insert Image Layer', 'I'],
-      ['Toggle Auto-Layout (Frame)', 'A'],
-    ],
-  },
-  {
-    title: 'Camera & Navigation',
-    items: [
-      ['Pan Canvas', 'Space + Drag / Wheel'],
-      ['Zoom at Cursor', 'Ctrl + Wheel'],
-      ['Zoom to Fit Page', 'Shift + 1'],
-      ['Zoom to Selection', 'Shift + 2'],
-      ['Reset Zoom (100%)', 'Shift + 0'],
+      ['Select & Inspect', 'V'],
+      ['Insert Block Mode', 'I'],
+      ['Interactive Preview Mode', 'P'],
       ['Command Palette', 'Ctrl + K'],
     ],
   },
   {
-    title: 'Editing & History',
+    title: 'Viewport & Zoom',
     items: [
-      ['Undo', 'Ctrl + Z'],
-      ['Redo', 'Ctrl + Shift + Z / Ctrl + Y'],
-      ['Delete Selected', 'Delete / Backspace'],
-      ['Edit Text Inline', 'Double-Click'],
-      ['Commit Text Edit', 'Ctrl + Enter / Blur'],
-      ['Clear Selection / Tool', 'Escape'],
+      ['Mobile Viewport (390px)', 'Alt + 1'],
+      ['Tablet Viewport (768px)', 'Alt + 2'],
+      ['Desktop Viewport (1280px)', 'Alt + 3'],
+      ['Full Width Viewport', 'Alt + 4'],
+      ['Reset Zoom (100%)', 'Shift + 0'],
     ],
   },
   {
-    title: 'Files & Export',
+    title: 'Code Editing & History',
     items: [
-      ['Open .meinter File', 'Ctrl + O'],
-      ['Save', 'Ctrl + S'],
-      ['Save As…', 'Ctrl + Shift + S'],
-      ['Export (SVG / PNG / HTML / Tailwind)', 'Ctrl + Shift + E'],
-      ['Import Image onto Canvas', 'Drop PNG / JPG / WebP'],
-      ['Toggle Layers Panel', 'Ctrl + \\'],
+      ['Inline Text Edit', 'Double-Click'],
+      ['Commit Inline Edit', 'Enter / Blur'],
+      ['Cancel Inline Edit', 'Escape'],
+      ['Undo Last Patch', 'Ctrl + Z'],
+      ['Redo Patch', 'Ctrl + Shift + Z / Ctrl + Y'],
+    ],
+  },
+  {
+    title: 'Workspace & AI Bridge',
+    items: [
+      ['Attach Local Repo…', 'Ctrl + O'],
+      ['Copy AI Context (Selected Node)', 'Ctrl + Shift + C'],
+      ['Download Current File', 'Ctrl + S'],
+      ['Toggle Left Dock', 'Ctrl + \\'],
     ],
   },
 ];
@@ -62,7 +55,7 @@ export function createShortcutsView(): HTMLElement {
   head.innerHTML = `
     <span class="mi-home-eyebrow">Reference</span>
     <h1 class="mi-home-title" style="font-size: 24px; margin-top: 4px;">Keyboard Shortcuts</h1>
-    <p class="mi-home-subtitle">Press <kbd style="font-family: var(--font-mono); border: 1px solid var(--border-strong); padding: 1px 5px; border-radius: 3px;">Ctrl+K</kbd> anywhere to search and execute commands instantly.</p>
+    <p class="mi-home-subtitle">Press <kbd style="font-family: var(--font-mono); border: 1px solid var(--border-strong); padding: 1px 5px; border-radius: 3px;">Ctrl+K</kbd> anywhere to run commands or switch viewports.</p>
   `;
   inner.append(head);
 

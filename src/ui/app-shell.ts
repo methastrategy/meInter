@@ -1,23 +1,38 @@
 /**
- * Modular 4-Zone Frameless Darkroom Orchestrator (`MeInterApp`).
- * Wires HomeView, CanvasController, LayersPanel, InspectorPanel, TokensPanel,
- * Command Palette (Ctrl+K), PaneResizers, WindowChromeController, and 1920x1080 Virtual Desktop Stage.
+ * Modular 4-Zone Frameless Darkroom Orchestrator (`MeInterApp` v2 — Code-First Edition).
+ * Zero legacy WASM/canvas imports — uses pure-TS `src/code-engine/` + isolated iframe `CanvasStage`
+ * + `VfsWorkspaceClient` (static web safe) / `DaemonWorkspaceClient` (local repo Code-First).
  */
 
-import { CanvasController, readImageFileAsDataUrl, type MeInterHostBridge } from '../canvas/canvas-controller.js';
-import type { StarterTemplateId } from '../canvas/templates.js';
-import type { NodeId } from '../engine/meinter-types.js';
+import { buildAiContext, formatAiContextMarkdown } from '../code-engine/ai-context.js';
 import {
-  formatTokensAsCss,
-  openMeInterFile,
-  readDroppedMeInterFile,
-  saveMeInterFile,
-  type MeInterFileHandle,
-} from '../storage/meinter-file.js';
-import { openExportModal } from '../studio/export-modal.js';
-import { InspectorPanel } from '../studio/inspector-panel.js';
-import { LayersPanel } from '../studio/layers-panel.js';
-import { TokensPanel } from '../studio/tokens-panel.js';
+  insertHtmlBlock,
+  insertJsxBlock,
+  patchHtmlClasses,
+  patchHtmlText,
+  patchJsxClasses,
+  patchJsxText,
+} from '../code-engine/ast-patcher.js';
+import { CommandHistory } from '../code-engine/history.js';
+import { getStarterTemplate, type BlockPaletteItem } from '../code-engine/templates.js';
+import {
+  detectFileKind,
+  parseSourceId,
+  type BuilderTemplateId,
+  type EditorToolMode,
+  type SelectedNodeInfo,
+  type ViewportPresetId,
+} from '../code-engine/types.js';
+import { VirtualWorkspace } from '../code-engine/vfs.js';
+import { CanvasStage } from '../editor/canvas-stage.js';
+import { openConnectModal } from '../editor/connect-modal.js';
+import { CodeInspectorPanel } from '../editor/inspector-panel.js';
+import { TreePanel } from '../editor/tree-panel.js';
+import {
+  DaemonWorkspaceClient,
+  VfsWorkspaceClient,
+  type WorkspaceClient,
+} from '../engine/workspace-client.js';
 import { createActivityRail, type WorkspaceRoute } from './activity-rail.js';
 import { openCommandPalette, type PaletteCommand } from './command-palette.js';
 import {
@@ -27,7 +42,7 @@ import {
   type TaskbarHandle,
 } from './desktop-stage.js';
 import { createHeaderBar, type HeaderBarHandle, type MenuEntry } from './header-bar.js';
-import { HomeView, recordRecentDocument, type RecentDocumentEntry } from './home-view.js';
+import { HomeView, recordRecentWorkspace } from './home-view.js';
 import { showToast } from './modals.js';
 import {
   applyPaneLayoutVars,
@@ -49,381 +64,207 @@ export class MeInterApp {
   readonly #appEl = document.createElement('div');
   readonly #windowChrome = new WindowChromeController();
   readonly #layoutPrefs: PaneLayoutPrefs = loadPaneLayout();
-  readonly #canvas: CanvasController;
-  readonly #layersPanel: LayersPanel;
-  readonly #inspectorPanel: InspectorPanel;
-  readonly #tokensPanel: TokensPanel;
-  readonly #tokensFullPanel: TokensPanel;
+  readonly #history = new CommandHistory(100);
+  readonly #vfs = new VirtualWorkspace();
+  readonly #stage: CanvasStage;
+  readonly #treePanel: TreePanel;
+  readonly #inspector: CodeInspectorPanel;
   readonly #homeView: HomeView;
   readonly #header: HeaderBarHandle;
   readonly #rail: ReturnType<typeof createActivityRail>;
   readonly #statusBar = createStatusBar();
   readonly #workbenchEl = document.createElement('div');
-  readonly #tokensFullView = document.createElement('section');
+  readonly #diffFullView = document.createElement('section');
   readonly #shortcutsView = createShortcutsView();
   readonly #leftDock = document.createElement('aside');
   readonly #rightDock = document.createElement('aside');
   readonly #leftResizer = document.createElement('div');
   readonly #rightResizer = document.createElement('div');
 
+  #client: WorkspaceClient | null = null;
   #route: WorkspaceRoute = 'home';
-  #rightTab: 'inspector' | 'tokens' = 'inspector';
-  #activeFileHandle?: MeInterFileHandle;
+  #activeFile = 'index.html';
+  #selectedNode: SelectedNodeInfo | null = null;
+  #latestDiff = '';
+  #dirty = false;
   #taskbar: TaskbarHandle | null = null;
   #desktopViewport: HTMLElement | null = null;
   #desktopStage: HTMLElement | null = null;
   #shortcutLayer: HTMLElement | null = null;
   #stageResizeObserver: ResizeObserver | null = null;
   #cleanups: Array<() => void> = [];
-  #hiddenImageInput = document.createElement('input');
-  #pendingImageCallback?: (file: File) => void;
 
   constructor(container: HTMLElement) {
     this.#container = container;
     this.#appEl.className = 'mi-app';
 
-    this.#hiddenImageInput.type = 'file';
-    this.#hiddenImageInput.accept = 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml';
-    this.#hiddenImageInput.hidden = true;
-    this.#hiddenImageInput.addEventListener('change', () => {
-      const file = this.#hiddenImageInput.files?.[0];
-      this.#hiddenImageInput.value = '';
-      const cb = this.#pendingImageCallback;
-      this.#pendingImageCallback = undefined;
-      if (file && cb) cb(file);
-    });
-    document.body.append(this.#hiddenImageInput);
-
-    this.#canvas = new CanvasController({
-      isActive: () => this.#route === 'canvas',
-      onToast: (msg, type) => showToast(msg, type),
-      onRequestImagePick: (cb) => this.pickImageFile(cb),
+    this.#stage = new CanvasStage({
+      onTree: (tree) => this.#treePanel.setTree(tree),
+      onSelect: (node) => {
+        this.#selectedNode = node;
+        this.#treePanel.setSelectedId(node?.id ?? null);
+        this.#inspector.setNode(node);
+        this.#updateStatus();
+      },
+      onInsertTarget: (node) => {
+        void this.#insertBlockInto(node.id, this.#treePanel.activeBlock);
+      },
+      onInlineCommit: (id, text) => {
+        void this.#applyTextEdit(id, text);
+      },
     });
 
-    this.#layersPanel = new LayersPanel(this.#canvas);
-    this.#inspectorPanel = new InspectorPanel(this.#canvas, {
-      onReplaceImage: (nodeId) => this.replaceNodeImage(nodeId),
+    this.#treePanel = new TreePanel({
+      onSelectNode: (id) => this.#stage.selectById(id),
+      onInsertBlock: (block) => {
+        if (this.#selectedNode) {
+          void this.#insertBlockInto(this.#selectedNode.id, block);
+        } else {
+          this.#stage.setMode('insert');
+          this.#header.setActiveTool('insert');
+          showToast(`Click a container to insert "${block.label}"`, 'info');
+        }
+      },
+      onOpenFile: (path) => {
+        this.#activeFile = path;
+        this.#treePanel.setFiles(this.#client?.getSnapshot().files ?? [], path);
+        this.#updateStatus();
+      },
     });
-    this.#tokensPanel = new TokensPanel(this.#canvas, (msg, type) => showToast(msg, type));
-    this.#tokensFullPanel = new TokensPanel(this.#canvas, (msg, type) => showToast(msg, type));
+
+    this.#inspector = new CodeInspectorPanel({
+      onClassPatch: (add, remove, label) => void this.#applyClassPatch(add, remove, label),
+      onReplaceClasses: (raw) => void this.#replaceAllClasses(raw),
+      onTextChange: (nextText) => {
+        if (this.#selectedNode) void this.#applyTextEdit(this.#selectedNode.id, nextText);
+      },
+      onCopyAiContext: () => void this.#copyAiContext(),
+      onPreviewStyle: (styles) => {
+        if (this.#selectedNode) this.#stage.previewStyle(this.#selectedNode.id, styles);
+      },
+      onClearPreview: () => this.#stage.clearPreview(),
+    });
 
     const fileMenu: MenuEntry[] = [
-      { id: 'home', label: 'Home & Templates', action: () => this.navigate('home') },
-      { id: 'new-blank', label: 'New Blank Canvas', action: () => this.openTemplate('blank') },
-      { id: 'open-doc', label: 'Open (.meinter)…', shortcut: 'Ctrl+O', action: () => void this.handleOpen() },
-      { id: 'save-doc', label: 'Save', shortcut: 'Ctrl+S', action: () => void this.handleSave(false) },
-      { id: 'save-as-doc', label: 'Save As…', shortcut: 'Ctrl+Shift+S', action: () => void this.handleSave(true) },
+      { id: 'home', label: 'Home & Starters', action: () => this.navigate('home') },
+      { id: 'new-html', label: 'New HTML + Tailwind Hero', action: () => this.startVfsTemplate('html-hero') },
+      { id: 'new-react', label: 'New React + Tailwind Card', action: () => this.startVfsTemplate('react-card') },
+      { id: 'attach-repo', label: 'Attach Existing Repo…', shortcut: 'Ctrl+O', action: () => this.#openConnect('attach') },
       { id: 'div-1', label: '', divider: true },
-      { id: 'import-img', label: 'Insert Image…', shortcut: 'I', action: () => this.pickImageFile((f) => void this.#canvas.insertImageFile(f)) },
-      { id: 'export-design', label: 'Export (SVG / PNG / HTML / Tailwind)…', shortcut: 'Ctrl+Shift+E', action: () => openExportModal(this.#canvas, showToast) },
-      { id: 'export-css', label: 'Copy Design Tokens (CSS)', action: () => void this.handleExportCss() },
+      { id: 'download-file', label: 'Download Active File', shortcut: 'Ctrl+S', action: () => void this.#downloadActiveFile() },
+      { id: 'copy-ai', label: 'Copy AI Context', shortcut: 'Ctrl+Shift+C', action: () => void this.#copyAiContext() },
     ];
 
     const editMenu: MenuEntry[] = [
-      { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z', action: () => this.#canvas.dispatch({ type: 'Undo' }) },
-      { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Shift+Z', action: () => this.#canvas.dispatch({ type: 'Redo' }) },
+      { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z', action: () => void this.#undo() },
+      { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Shift+Z', action: () => void this.#redo() },
       { id: 'div-2', label: '', divider: true },
-      { id: 'cmd-palette', label: 'Command Palette…', shortcut: 'Ctrl+K', action: () => openCommandPalette(() => this.buildPaletteCommands()) },
-      { id: 'fit', label: 'Zoom to Fit', shortcut: 'Shift+1', action: () => this.#canvas.zoomToFit() },
-      { id: 'fit-sel', label: 'Zoom to Selection', shortcut: 'Shift+2', action: () => this.#canvas.zoomToSelection() },
-      { id: 'div-3', label: '', divider: true },
-      { id: 'make-comp', label: 'Create Component Master', action: () => this.#canvas.createComponent() },
-      { id: 'detach-inst', label: 'Detach Instance', action: () => this.#canvas.detachInstance() },
-      {
-        id: 'delete-selected',
-        label: 'Delete Selected',
-        shortcut: 'Del',
-        action: () => {
-          const sel = this.#canvas.getSnapshot()?.selection ?? [];
-          if (sel.length > 0) this.#canvas.dispatch({ type: 'DeleteNodes', node_ids: sel });
-        },
-      },
+      { id: 'palette', label: 'Command Palette…', shortcut: 'Ctrl+K', action: () => this.openPalette() },
     ];
 
     this.#header = createHeaderBar({
       fileMenu,
       editMenu,
-      onToolSelect: (tool) => {
-        if (this.#route !== 'canvas') this.navigate('canvas');
-        this.#canvas.chooseTool(tool);
-      },
-      onToggleAutoLayout: () => this.#canvas.toggleAutoLayout(),
-      onUndo: () => this.#canvas.dispatch({ type: 'Undo' }),
-      onRedo: () => this.#canvas.dispatch({ type: 'Redo' }),
-      onOpenPalette: () => openCommandPalette(() => this.buildPaletteCommands()),
-      onToggleTheme: () => {
-        this.#canvas.toggleTheme();
-        this.#header.setThemeLabel(this.#canvas.getTheme());
-      },
-      onExport: () => openExportModal(this.#canvas, showToast),
-      onMinimize: () => this.#windowChrome.minimize(),
-      onToggleMaximize: () => { void this.#windowChrome.toggleMaximize(); },
-      onClose: () => this.#windowChrome.close(),
+      onToolSelect: (mode) => this.#setToolMode(mode),
+      onViewportSelect: (preset) => this.#setViewport(preset),
+      onUndo: () => void this.#undo(),
+      onRedo: () => void this.#redo(),
+      onOpenPalette: () => this.openPalette(),
+      onCopyAiContext: () => void this.#copyAiContext(),
+      onMinimize: () => this.#handleMinimize(),
+      onToggleMaximize: () => void this.#windowChrome.toggleMaximize(),
+      onClose: () => void this.#windowChrome.close(),
     });
 
     this.#rail = createActivityRail({
       onNavigate: (route) => this.navigate(route),
-      onToggleLayers: () => {
-        if (this.#route !== 'canvas') {
-          this.navigate('canvas');
-          this.#layoutPrefs.leftCollapsed = false;
-        } else {
-          this.#layoutPrefs.leftCollapsed = !this.#layoutPrefs.leftCollapsed;
-        }
-        this.syncDockCollapse();
-        savePaneLayout(this.#layoutPrefs);
-        this.#canvas.relayout();
-      },
+      onToggleLayers: () => this.toggleLayersDock(),
     });
 
     this.#homeView = new HomeView({
-      onNewTemplate: (tpl) => this.openTemplate(tpl),
-      onOpenFile: () => void this.handleOpen(),
-      onResumeActive: () => this.navigate('canvas'),
-      onOpenRecent: (entry) => this.openRecent(entry),
-      onDropFiles: (files) => void this.handleDroppedFiles(files),
-      hasActiveDocument: () => this.#canvas.isReady(),
-      getActiveFileLabel: () => this.#canvas.getSnapshot()?.fileName ?? 'Active Canvas',
+      onNewTemplate: (tpl) => this.startVfsTemplate(tpl),
+      onAttachRepo: () => this.#openConnect('attach'),
+      onResumeActive: () => this.navigate('editor'),
+      hasActiveWorkspace: () => this.#client !== null,
+      getActiveLabel: () => this.#client?.getSnapshot().name ?? 'Workspace',
     });
 
-    this.buildWorkbench();
-    this.buildTokensFullView();
+    this.#mountLayout();
+    this.#setupWindowing();
+    this.#bindGlobalShortcuts();
 
-    const main = document.createElement('main');
-    main.className = 'mi-main';
-    main.append(this.#homeView.element, this.#workbenchEl, this.#tokensFullView, this.#shortcutsView);
-
-    const body = document.createElement('div');
-    body.className = 'mi-body';
-    body.append(this.#rail.element, main);
-
-    this.#appEl.append(this.#header.element, body, this.#statusBar.element);
-    for (const handle of createResizeHandles()) {
-      this.#appEl.append(handle);
+    // Auto-restore saved VFS session if present, else show Home
+    if (this.#vfs.restore()) {
+      this.#client = new VfsWorkspaceClient(this.#vfs);
+      this.#activeFile = this.#vfs.entryFile;
+      this.#refreshPreview();
+      this.#homeView.refresh();
     }
 
-    applyPaneLayoutVars(this.#appEl, this.#layoutPrefs);
-    this.syncDockCollapse();
-    this.mountWithDesktopStage();
-    this.bindGlobalShortcuts();
-    this.bindSubscriptions();
+    this.#header.setActiveTool('select');
+    this.#header.setActiveViewport('desktop');
+    this.#header.setUndoRedoState(false, false);
     this.navigate('home');
-
-    const hostBridge: MeInterHostBridge = {
-      updateStatus: () => this.syncStatusBar(),
-      setDocumentTitle: (title) => {
-        document.title = `meInter — ${title}`;
-        const snap = this.#canvas.getSnapshot();
-        this.#header.setTitle(title, Boolean(snap?.dirty));
-      },
-      setToolDisabled: (id, disabled) => this.#header.setToolDisabled(id, disabled),
-      setToolActive: (id, active) => this.#header.setToolActive(id, active),
-    };
-
-    void this.#canvas.connect(hostBridge, 'design-system').then(() => {
-      this.#homeView.render();
-      this.syncStatusBar();
-    });
+    this.#updateStatus();
   }
 
-  private buildWorkbench(): void {
+  #mountLayout(): void {
+    const body = document.createElement('div');
+    body.className = 'mi-body';
+
+    this.#leftDock.className = 'mi-dock is-left';
+    this.#leftDock.append(this.#treePanel.element);
+
+    this.#rightDock.className = 'mi-dock is-right';
+    this.#rightDock.append(this.#inspector.element);
+
+    this.#leftResizer.className = 'mi-resizer is-vertical';
+    this.#rightResizer.className = 'mi-resizer is-vertical';
+
     this.#workbenchEl.className = 'mi-workbench';
-
-    // Left Dock (Pages + Layers + Components)
-    this.#leftDock.className = 'mi-left-dock';
-    const leftHead = document.createElement('div');
-    leftHead.className = 'mi-dock-header';
-    leftHead.innerHTML = `<span>Pages &amp; Layers</span>`;
-    const leftCollapseBtn = document.createElement('button');
-    leftCollapseBtn.type = 'button';
-    leftCollapseBtn.className = 'mi-btn mi-btn-ghost mi-btn-sm';
-    leftCollapseBtn.textContent = '◂';
-    leftCollapseBtn.title = 'Collapse panel (Ctrl+\\)';
-    leftCollapseBtn.addEventListener('click', () => {
-      this.#layoutPrefs.leftCollapsed = true;
-      this.syncDockCollapse();
-      savePaneLayout(this.#layoutPrefs);
-      this.#canvas.relayout();
-    });
-    leftHead.append(leftCollapseBtn);
-    const leftScroll = document.createElement('div');
-    leftScroll.className = 'mi-dock-scroll';
-    leftScroll.append(this.#layersPanel.element);
-    this.#leftDock.append(leftHead, leftScroll);
-
-    this.#leftResizer.className = 'mi-resizer-v';
-    this.#leftResizer.setAttribute('aria-label', 'Resize Layers panel');
-
-    // Center Canvas Stage with Drag-and-Drop
-    const stage = document.createElement('div');
-    stage.className = 'mi-canvas-stage';
-    stage.append(this.#canvas.element);
-    stage.addEventListener('dragover', (ev) => {
-      ev.preventDefault();
-      stage.classList.add('is-drag-over');
-    });
-    stage.addEventListener('dragleave', (ev) => {
-      if (ev.target === stage) stage.classList.remove('is-drag-over');
-    });
-    stage.addEventListener('drop', (ev) => {
-      ev.preventDefault();
-      stage.classList.remove('is-drag-over');
-      const files = Array.from(ev.dataTransfer?.files ?? []);
-      if (files.length) void this.handleDroppedFiles(files);
-    });
-
-    this.#rightResizer.className = 'mi-resizer-v';
-    this.#rightResizer.setAttribute('aria-label', 'Resize Inspector panel');
-
-    // Right Dock (Inspector / Tokens segmented tabs)
-    this.#rightDock.className = 'mi-right-dock';
-    const rightHead = document.createElement('div');
-    rightHead.className = 'mi-dock-header';
-    const tabs = document.createElement('div');
-    tabs.className = 'mi-dock-tabs';
-    const inspTab = document.createElement('button');
-    inspTab.type = 'button';
-    inspTab.className = 'mi-dock-tab is-active';
-    inspTab.textContent = 'Inspector';
-    const tokTab = document.createElement('button');
-    tokTab.type = 'button';
-    tokTab.className = 'mi-dock-tab';
-    tokTab.textContent = 'Tokens';
-
-    const syncRightTabs = () => {
-      inspTab.classList.toggle('is-active', this.#rightTab === 'inspector');
-      tokTab.classList.toggle('is-active', this.#rightTab === 'tokens');
-      this.#inspectorPanel.element.hidden = this.#rightTab !== 'inspector';
-      this.#tokensPanel.element.hidden = this.#rightTab !== 'tokens';
-    };
-
-    inspTab.addEventListener('click', () => {
-      this.#rightTab = 'inspector';
-      syncRightTabs();
-    });
-    tokTab.addEventListener('click', () => {
-      this.#rightTab = 'tokens';
-      syncRightTabs();
-    });
-    tabs.append(inspTab, tokTab);
-    rightHead.append(tabs);
-
-    const rightScroll = document.createElement('div');
-    rightScroll.className = 'mi-dock-scroll';
-    const rightHost = document.createElement('div');
-    rightHost.className = 'meinter-right-host';
-    rightHost.append(this.#inspectorPanel.element, this.#tokensPanel.element);
-    rightScroll.append(rightHost);
-    this.#rightDock.append(rightHead, rightScroll);
-    syncRightTabs();
-
     this.#workbenchEl.append(
       this.#leftDock,
       this.#leftResizer,
-      stage,
+      this.#stage.element,
       this.#rightResizer,
       this.#rightDock,
     );
 
+    this.#diffFullView.className = 'mi-full-view';
+    this.#diffFullView.setAttribute('aria-label', 'Source Diff & AI Context');
+
+    const mainArea = document.createElement('main');
+    mainArea.className = 'mi-main';
+    mainArea.append(
+      this.#homeView.element,
+      this.#workbenchEl,
+      this.#diffFullView,
+      this.#shortcutsView,
+    );
+
+    body.append(this.#rail.element, mainArea);
+    this.#appEl.append(this.#header.element, body, this.#statusBar.element);
+    this.#appEl.append(...createResizeHandles());
+
+    applyPaneLayoutVars(this.#appEl, this.#layoutPrefs);
     this.#cleanups.push(
       attachDockResizer({
         handle: this.#leftResizer,
         shell: this.#appEl,
         side: 'left',
         prefs: this.#layoutPrefs,
-        onResize: () => this.#canvas.relayout(),
       }),
       attachDockResizer({
         handle: this.#rightResizer,
         shell: this.#appEl,
         side: 'right',
         prefs: this.#layoutPrefs,
-        onResize: () => this.#canvas.relayout(),
       }),
     );
   }
 
-  private buildTokensFullView(): void {
-    this.#tokensFullView.className = 'mi-full-view';
-    this.#tokensFullView.setAttribute('aria-label', 'Design Tokens Manager');
-    const inner = document.createElement('div');
-    inner.className = 'mi-full-view-inner';
-    const head = document.createElement('header');
-    head.style.display = 'flex';
-    head.style.alignItems = 'flex-end';
-    head.style.justifyContent = 'space-between';
-    head.innerHTML = `
-      <div>
-        <span class="mi-home-eyebrow">Design System</span>
-        <h1 class="mi-home-title" style="font-size: 24px; margin-top: 4px;">Live Design Tokens</h1>
-        <p class="mi-home-subtitle">Changes update every bound node across all pages instantly and export cleanly as CSS custom properties.</p>
-      </div>
-    `;
-    const backBtn = document.createElement('button');
-    backBtn.type = 'button';
-    backBtn.className = 'mi-btn mi-btn-chalk';
-    backBtn.textContent = 'Back to Canvas';
-    backBtn.addEventListener('click', () => this.navigate('canvas'));
-    head.append(backBtn);
-
-    const card = document.createElement('div');
-    card.className = 'mi-card';
-    card.append(this.#tokensFullPanel.element);
-
-    inner.append(head, card);
-    this.#tokensFullView.append(inner);
-  }
-
-  private mountWithDesktopStage(): void {
-    this.#container.innerHTML = '';
-    if (isTauriEnv()) {
-      this.#container.append(this.#appEl);
-      this.#windowChrome.bind({
-        shell: this.#appEl,
-        header: this.#header.element,
-        onStateChange: () => {
-          this.#header.setMaximized(this.#windowChrome.isMaximized());
-          this.#canvas.relayout();
-        },
-        onAfterResize: () => this.#canvas.relayout(),
-      });
-      void this.#windowChrome.syncNativeState(() => {
-        this.#header.setMaximized(this.#windowChrome.isMaximized());
-      });
-      this.#header.setMaximized(this.#windowChrome.isMaximized());
-      return;
-    }
-
-    const desktopShell = document.createElement('div');
-    desktopShell.className = 'mi-desktop-shell';
-    const viewport = document.createElement('div');
-    viewport.className = 'mi-desktop-viewport';
-    const stage = document.createElement('div');
-    stage.className = 'mi-desktop-stage';
-    const workarea = document.createElement('div');
-    workarea.className = 'mi-desktop-workarea';
-
-    const shortcutLayer = createDesktopShortcutLayer(() => {
-      this.#windowChrome.relaunch();
-      this.#canvas.relayout();
-    });
-    const taskbar = createDesktopTaskbar(() => {
-      this.#windowChrome.toggleFromTaskbar();
-      this.#canvas.relayout();
-    });
-
-    workarea.append(shortcutLayer, this.#appEl);
-    stage.append(workarea, taskbar.element);
-    viewport.append(stage);
-    desktopShell.append(viewport);
-    this.#container.append(desktopShell);
-
-    this.#desktopViewport = viewport;
-    this.#desktopStage = stage;
-    this.#shortcutLayer = shortcutLayer;
-    this.#taskbar = taskbar;
-
-    const syncWindowUi = () => {
+  #setupWindowing(): void {
+    const syncChrome = () => {
       this.#windowChrome.applyToShell(this.#appEl, this.#shortcutLayer);
       this.#header.setMaximized(this.#windowChrome.isMaximized());
       this.#taskbar?.updateState({
@@ -432,303 +273,417 @@ export class MeInterApp {
       });
     };
 
+    if (isTauriEnv()) {
+      this.#container.append(this.#appEl);
+      this.#windowChrome.bind({
+        shell: this.#appEl,
+        header: this.#header.element,
+        onStateChange: syncChrome,
+      });
+      void this.#windowChrome.syncNativeState(syncChrome);
+      syncChrome();
+      return;
+    }
+
+    const viewport = document.createElement('div');
+    viewport.className = 'mi-desktop-viewport';
+    const stage = document.createElement('div');
+    stage.className = 'mi-desktop-stage';
+
+    this.#shortcutLayer = createDesktopShortcutLayer(() => this.#windowChrome.relaunch());
+    this.#taskbar = createDesktopTaskbar(() => this.#windowChrome.toggleFromTaskbar());
+
+    stage.append(this.#shortcutLayer, this.#appEl, this.#taskbar.element);
+    viewport.append(stage);
+    this.#container.append(viewport);
+    this.#desktopViewport = viewport;
+    this.#desktopStage = stage;
+
     this.#windowChrome.bind({
       shell: this.#appEl,
       header: this.#header.element,
-      shortcutLayer,
-      onStateChange: () => {
-        syncWindowUi();
-        this.#canvas.relayout();
+      shortcutLayer: this.#shortcutLayer,
+      onStateChange: syncChrome,
+    });
+    syncChrome();
+
+    const updateScale = () => applyDesktopStageScale(viewport, stage);
+    updateScale();
+    if (typeof ResizeObserver !== 'undefined') {
+      this.#stageResizeObserver = new ResizeObserver(updateScale);
+      this.#stageResizeObserver.observe(viewport);
+    }
+    this.#cleanups.push(() => {
+      this.#taskbar?.dispose();
+      this.#stageResizeObserver?.disconnect();
+    });
+  }
+
+  #handleMinimize(): void {
+    void this.#windowChrome.minimize();
+  }
+
+  #openConnect(tab: 'builder' | 'attach'): void {
+    openConnectModal(tab, {
+      onNewVfsProject: (tpl) => this.startVfsTemplate(tpl),
+      onAttachDaemon: async ({ baseUrl, token, rootDir, targetUrl, mode }) => {
+        const daemon = await DaemonWorkspaceClient.openRepo(
+          { baseUrl, token },
+          { mode, rootDir, targetUrl },
+        );
+        const snap = daemon.getSnapshot();
+        this.#client = daemon;
+        this.#activeFile = snap.entryFile;
+        this.#history.clear();
+        this.#latestDiff = '';
+        this.#dirty = false;
+        recordRecentWorkspace({ id: `repo:${snap.rootDir}`, name: snap.name, mode: snap.mode, entryFile: snap.entryFile });
+        this.#treePanel.setFiles(snap.files, this.#activeFile);
+        this.#header.setModeBadge(snap.mode);
+        this.#header.setTitle(snap.name, false);
+        this.#refreshPreview();
+        this.navigate('editor');
+        showToast(`Attached ${snap.name}`, 'success');
       },
-      onAfterResize: () => this.#canvas.relayout(),
-    });
-    syncWindowUi();
-
-    const rescale = () => {
-      if (this.#desktopViewport && this.#desktopStage) {
-        applyDesktopStageScale(this.#desktopViewport, this.#desktopStage);
-        this.#canvas.relayout();
-      }
-    };
-    rescale();
-    this.#stageResizeObserver = new ResizeObserver(rescale);
-    this.#stageResizeObserver.observe(viewport);
-  }
-
-  private bindGlobalShortcuts(): void {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey)) return;
-      const key = event.key.toLowerCase();
-      if (key === 'k') {
-        event.preventDefault();
-        openCommandPalette(() => this.buildPaletteCommands());
-      } else if (key === 's') {
-        event.preventDefault();
-        void this.handleSave(event.shiftKey);
-      } else if (key === 'o') {
-        event.preventDefault();
-        void this.handleOpen();
-      } else if (key === 'e' && event.shiftKey) {
-        event.preventDefault();
-        openExportModal(this.#canvas, showToast);
-      } else if (event.key === '\\') {
-        event.preventDefault();
-        this.#layoutPrefs.leftCollapsed = !this.#layoutPrefs.leftCollapsed;
-        this.syncDockCollapse();
-        savePaneLayout(this.#layoutPrefs);
-        this.#canvas.relayout();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    this.#cleanups.push(() => window.removeEventListener('keydown', onKeyDown));
-  }
-
-  private bindSubscriptions(): void {
-    this.#cleanups.push(
-      this.#canvas.subscribe(() => {
-        this.syncStatusBar();
-      }),
-    );
-  }
-
-  private syncDockCollapse(): void {
-    this.#leftDock.classList.toggle('is-collapsed', this.#layoutPrefs.leftCollapsed);
-    this.#leftResizer.classList.toggle('is-hidden', this.#layoutPrefs.leftCollapsed);
-    this.#rightDock.classList.toggle('is-collapsed', this.#layoutPrefs.rightCollapsed);
-    this.#rightResizer.classList.toggle('is-hidden', this.#layoutPrefs.rightCollapsed);
-    this.#rail.setLayersOpen(!this.#layoutPrefs.leftCollapsed);
-  }
-
-  private syncStatusBar(): void {
-    const snap = this.#canvas.getSnapshot();
-    if (!snap) return;
-    this.#statusBar.setState({
-      backend: snap.backend,
-      zoomPct: snap.zoomPct,
-      selectionCount: snap.selection.length,
-      pageName: snap.activePage.name,
+      onScaffoldDaemon: async ({ baseUrl, token, rootDir, templateId }) => {
+        const tpl = getStarterTemplate(templateId);
+        const daemon = await DaemonWorkspaceClient.scaffold(
+          { baseUrl, token },
+          { rootDir, templateId, files: tpl.files, entryFile: tpl.entryFile, name: tpl.title },
+        );
+        const snap = daemon.getSnapshot();
+        this.#client = daemon;
+        this.#activeFile = snap.entryFile;
+        this.#history.clear();
+        this.#treePanel.setFiles(snap.files, this.#activeFile);
+        this.#header.setModeBadge('builder');
+        this.#header.setTitle(snap.name, false);
+        this.#refreshPreview();
+        this.navigate('editor');
+      },
     });
   }
 
-  private navigate(route: WorkspaceRoute): void {
+  startVfsTemplate(templateId: BuilderTemplateId): void {
+    this.#vfs.loadTemplate(templateId);
+    this.#client = new VfsWorkspaceClient(this.#vfs);
+    const snap = this.#client.getSnapshot();
+    this.#activeFile = snap.entryFile;
+    this.#selectedNode = null;
+    this.#latestDiff = '';
+    this.#dirty = false;
+    this.#history.clear();
+    this.#header.setUndoRedoState(false, false);
+    this.#header.setModeBadge('builder');
+    this.#header.setTitle(snap.name, false);
+    this.#treePanel.setFiles(snap.files, this.#activeFile);
+    this.#inspector.setNode(null);
+    this.#inspector.setDiff('');
+    recordRecentWorkspace({ id: `vfs:${templateId}`, name: snap.name, mode: 'builder', entryFile: snap.entryFile });
+    this.#homeView.refresh();
+    this.#refreshPreview();
+    this.navigate('editor');
+    showToast(`Opened ${snap.name}`, 'success');
+  }
+
+  navigate(route: WorkspaceRoute): void {
     this.#route = route;
-    this.#homeView.element.hidden = route !== 'home';
-    this.#workbenchEl.hidden = route !== 'canvas';
-    this.#tokensFullView.hidden = route !== 'tokens';
-    this.#shortcutsView.hidden = route !== 'shortcuts';
     this.#rail.setActive(route);
-    this.#header.setToolsVisible(route === 'canvas');
-
-    if (route === 'home') {
-      this.#homeView.render();
-    } else if (route === 'canvas') {
-      requestAnimationFrame(() => this.#canvas.relayout());
+    this.#homeView.element.hidden = route !== 'home';
+    this.#workbenchEl.hidden = route !== 'editor';
+    this.#diffFullView.hidden = route !== 'diff';
+    this.#shortcutsView.hidden = route !== 'shortcuts';
+    this.#header.setToolsVisible(route === 'editor');
+    if (route === 'home') this.#homeView.refresh();
+    if (route === 'diff') this.#renderFullDiffView();
+    if (route === 'editor' && this.#client) {
+      this.#treePanel.setFiles(this.#client.getSnapshot().files, this.#activeFile);
     }
+    this.#updateStatus();
   }
 
-  private openTemplate(templateId: StarterTemplateId): void {
-    if (!this.#canvas.isReady()) {
-      showToast('Engine is still initializing, try again in a moment', 'info');
-      return;
-    }
-    this.navigate('canvas');
-    this.#canvas.loadStarterTemplate(templateId);
-    this.#activeFileHandle = undefined;
-    requestAnimationFrame(() => {
-      this.#canvas.relayout();
-      this.#canvas.zoomToFit();
-    });
-    showToast(`Loaded "${templateId}" starter`, 'success');
+  toggleLayersDock(): void {
+    this.#layoutPrefs.leftCollapsed = !this.#layoutPrefs.leftCollapsed;
+    this.#leftDock.hidden = this.#layoutPrefs.leftCollapsed;
+    this.#leftResizer.hidden = this.#layoutPrefs.leftCollapsed;
+    this.#rail.setLayersOpen(!this.#layoutPrefs.leftCollapsed);
+    savePaneLayout(this.#layoutPrefs);
   }
 
-  private openRecent(entry: RecentDocumentEntry): void {
-    if (entry.snapshotJson) {
-      try {
-        this.#canvas.loadDocumentJson(entry.snapshotJson, entry.name);
-        this.#activeFileHandle = undefined;
-        this.navigate('canvas');
-        showToast(`Reopened ${entry.name}`, 'success');
-        return;
-      } catch (err) {
-        showToast(`Could not reopen snapshot: ${err instanceof Error ? err.message : String(err)}`, 'error');
-      }
-    }
-    void this.handleOpen();
+  #setToolMode(mode: EditorToolMode): void {
+    this.#stage.setMode(mode);
+    this.#header.setActiveTool(mode);
   }
 
-  private async handleOpen(): Promise<void> {
-    try {
-      const opened = await openMeInterFile();
-      if (!opened) return;
-      this.#canvas.loadDocumentJson(opened.content, opened.name);
-      this.#activeFileHandle = opened.handle;
-      const snap = this.#canvas.getSnapshot();
-      recordRecentDocument({
-        name: opened.name,
-        nodeCount: snap ? Math.max(0, Object.keys(snap.doc.nodes).length - snap.pages.length) : 0,
-        snapshotJson: opened.content,
-      });
-      this.navigate('canvas');
-      showToast(`Opened ${opened.name}`, 'success');
-    } catch (error) {
-      showToast(`Failed to open file: ${error instanceof Error ? error.message : String(error)}`, 'error');
-    }
+  #setViewport(preset: ViewportPresetId): void {
+    this.#stage.setViewport(preset);
+    this.#header.setActiveViewport(preset);
+    this.#updateStatus();
   }
 
-  private async handleSave(forceSaveAs = false): Promise<void> {
-    try {
-      const snap = this.#canvas.getSnapshot();
-      const json = this.#canvas.exportDocumentJson();
-      const suggested = snap?.fileName ?? 'untitled.meinter';
-      const saved = await saveMeInterFile(json, this.#activeFileHandle, suggested, forceSaveAs);
-      if (!saved) return;
-      this.#activeFileHandle = saved.handle ?? this.#activeFileHandle;
-      this.#canvas.markSaved(saved.name);
-      recordRecentDocument({
-        name: saved.name,
-        nodeCount: snap ? Math.max(0, Object.keys(snap.doc.nodes).length - snap.pages.length) : 0,
-        snapshotJson: json,
-      });
-      showToast(`Saved ${saved.name}`, 'success');
-    } catch (error) {
-      showToast(`Failed to save file: ${error instanceof Error ? error.message : String(error)}`, 'error');
-    }
+  #refreshPreview(): void {
+    if (!this.#client) return;
+    const preview = this.#client.getPreviewContent(this.#stage.nonce);
+    this.#stage.loadPreview(preview);
   }
 
-  private async handleDroppedFiles(files: File[]): Promise<void> {
-    const docFile = files.find((f) => /\.(meinter|json)$/i.test(f.name));
-    if (docFile) {
-      try {
-        const opened = await readDroppedMeInterFile(docFile);
-        this.#canvas.loadDocumentJson(opened.content, opened.name);
-        this.#activeFileHandle = undefined;
-        const snap = this.#canvas.getSnapshot();
-        recordRecentDocument({
-          name: opened.name,
-          nodeCount: snap ? Math.max(0, Object.keys(snap.doc.nodes).length - snap.pages.length) : 0,
-          snapshotJson: opened.content,
-        });
-        this.navigate('canvas');
-        showToast(`Opened ${opened.name}`, 'success');
-      } catch (error) {
-        showToast(`Invalid .meinter file: ${error instanceof Error ? error.message : String(error)}`, 'error');
+  async #applyClassPatch(add: string[], remove: (string | RegExp)[], label: string): Promise<void> {
+    if (!this.#client || !this.#selectedNode) return;
+    const loc = this.#selectedNode.loc;
+    const source = await this.#client.readFile(loc.file);
+    const kind = detectFileKind(loc.file);
+    const result =
+      kind === 'html'
+        ? patchHtmlClasses(source, loc.file, loc.line, loc.col, add, remove)
+        : kind === 'tsx' || kind === 'jsx'
+          ? patchJsxClasses(source, loc.file, loc.line, loc.col, add, remove)
+          : null;
+
+    if (!result || !result.changed) {
+      if (result?.skippedReason === 'dynamic-expression') {
+        showToast('Dynamic expression — use Copy AI Context', 'error');
       }
       return;
     }
-
-    const imageFile = files.find((f) => f.type.startsWith('image/'));
-    if (imageFile) {
-      if (this.#route !== 'canvas') this.navigate('canvas');
-      await this.#canvas.insertImageFile(imageFile);
-      return;
-    }
-
-    showToast('Drop a .meinter, .json, or image file (PNG/JPG/WebP)', 'info');
+    await this.#commitPatch(loc.file, source, result.after, result.diff, label);
   }
 
-  private async handleExportCss(): Promise<void> {
-    const snap = this.#canvas.getSnapshot();
-    if (!snap) return;
-    const css = formatTokensAsCss(snap.doc.tokens);
+  async #replaceAllClasses(rawClasses: string): Promise<void> {
+    if (!this.#client || !this.#selectedNode) return;
+    const tokens = rawClasses.trim().split(/\s+/).filter(Boolean);
+    await this.#applyClassPatch(tokens, [/.*/], 'Edit class list');
+  }
+
+  async #applyTextEdit(nodeId: string, nextText: string): Promise<void> {
+    if (!this.#client) return;
+    const loc = parseSourceId(nodeId);
+    if (!loc) return;
+    const source = await this.#client.readFile(loc.file);
+    const kind = detectFileKind(loc.file);
+    const result =
+      kind === 'html'
+        ? patchHtmlText(source, loc.file, loc.line, loc.col, nextText)
+        : kind === 'tsx' || kind === 'jsx'
+          ? patchJsxText(source, loc.file, loc.line, loc.col, nextText)
+          : null;
+
+    if (!result || !result.changed) return;
+    await this.#commitPatch(loc.file, source, result.after, result.diff, `Edit text`);
+  }
+
+  async #insertBlockInto(parentId: string, block: BlockPaletteItem): Promise<void> {
+    if (!this.#client) return;
+    const loc = parseSourceId(parentId);
+    if (!loc) return;
+    const source = await this.#client.readFile(loc.file);
+    const kind = detectFileKind(loc.file);
+    const result =
+      kind === 'html'
+        ? insertHtmlBlock(source, loc.file, loc.line, loc.col, block.html)
+        : kind === 'tsx' || kind === 'jsx'
+          ? insertJsxBlock(source, loc.file, loc.line, loc.col, block.jsx)
+          : null;
+
+    if (!result || !result.changed) {
+      showToast(`Cannot insert inside <${loc.file}:${loc.line}>`, 'error');
+      return;
+    }
+    await this.#commitPatch(loc.file, source, result.after, result.diff, `Insert ${block.label}`);
+    this.#setToolMode('select');
+    showToast(`Inserted ${block.label}`, 'success');
+  }
+
+  async #commitPatch(file: string, before: string, after: string, diff: string, label: string): Promise<void> {
+    if (!this.#client) return;
+    await this.#client.writeFile(file, after, before);
+    this.#history.push({ label, file, before, after });
+    this.#latestDiff = diff;
+    this.#dirty = true;
+    this.#inspector.setDiff(diff);
+    this.#header.setTitle(this.#client.getSnapshot().name, true);
+    this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
+    if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
+      this.#refreshPreview();
+    }
+    this.#updateStatus();
+  }
+
+  async #undo(): Promise<void> {
+    if (!this.#client) return;
+    const entry = this.#history.undo();
+    if (!entry) return;
+    await this.#client.writeFile(entry.file, entry.before, entry.after);
+    this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
+    if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
+      this.#refreshPreview();
+    }
+    showToast(`Undid: ${entry.label}`, 'info');
+  }
+
+  async #redo(): Promise<void> {
+    if (!this.#client) return;
+    const entry = this.#history.redo();
+    if (!entry) return;
+    await this.#client.writeFile(entry.file, entry.after, entry.before);
+    this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
+    if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
+      this.#refreshPreview();
+    }
+    showToast(`Redid: ${entry.label}`, 'info');
+  }
+
+  async #copyAiContext(): Promise<void> {
+    if (!this.#selectedNode) {
+      showToast('Select an element first to copy AI context', 'info');
+      return;
+    }
+    const payload = buildAiContext(this.#selectedNode, this.#latestDiff || undefined);
+    const md = formatAiContextMarkdown(payload);
     try {
-      await navigator.clipboard.writeText(css);
-      showToast('Copied Design Tokens (CSS) to clipboard', 'success');
+      await navigator.clipboard.writeText(md);
+      showToast('Copied AI Context Markdown', 'success');
     } catch {
-      showToast('Design Tokens CSS ready (clipboard unavailable)', 'info');
+      this.#inspector.setTab('code');
+      showToast('Clipboard blocked — inspect Code & Diff tab', 'info');
     }
   }
 
-  private pickImageFile(onPicked: (file: File) => void): void {
-    this.#pendingImageCallback = onPicked;
-    this.#hiddenImageInput.click();
+  async #downloadActiveFile(): Promise<void> {
+    if (!this.#client) return;
+    const content = await this.#client.readFile(this.#activeFile);
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = this.#activeFile.split('/').pop() ?? 'export.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Downloaded ${a.download}`, 'success');
   }
 
-  private replaceNodeImage(nodeId: NodeId): void {
-    this.pickImageFile((file) => {
-      void (async () => {
-        try {
-          const dataUrl = await readImageFileAsDataUrl(file);
-          const assetId = `img-${Date.now().toString(36)}`;
-          this.#canvas.dispatch({ type: 'SetAsset', asset_id: assetId, data_url: dataUrl });
-          const node = this.#canvas.getSnapshot()?.doc.nodes[nodeId];
-          this.#canvas.dispatch({
-            type: 'UpdateProps',
-            node_id: nodeId,
-            patch: {
-              image: {
-                assetId,
-                fit: node?.image?.fit ?? 'cover',
-                alt: node?.image?.alt || file.name,
-              },
-            },
-          });
-          showToast(`Updated image "${file.name}"`, 'success');
-        } catch (err) {
-          showToast(`Image load failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
-        }
-      })();
-    });
+  #renderFullDiffView(): void {
+    const pre = this.#latestDiff || 'No source patches recorded yet. Edit an element in the Editor view.';
+    this.#diffFullView.innerHTML = `
+      <div class="mi-full-view-inner">
+        <span class="mi-home-eyebrow">Audit Trail</span>
+        <h1 class="mi-home-title" style="font-size:24px;margin-top:4px;">Latest Source Diff</h1>
+        <p class="mi-home-subtitle">Every visual edit applies a reversible range-based patch directly to real source code.</p>
+        <pre class="mi-diff-pre" style="margin-top:14px;">${pre.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'))}</pre>
+      </div>
+    `;
   }
 
-  private buildPaletteCommands(): PaletteCommand[] {
-    const goCanvas = (fn: () => void) => () => {
-      if (this.#route !== 'canvas') this.navigate('canvas');
-      fn();
-    };
-    const cmds: PaletteCommand[] = [
-      // Tools
-      { id: 'tool-select', label: 'Tool: Select', group: 'Tools', shortcut: 'V', run: goCanvas(() => this.#canvas.chooseTool('select')) },
-      { id: 'tool-frame', label: 'Tool: Frame', group: 'Tools', shortcut: 'F', run: goCanvas(() => this.#canvas.chooseTool('frame')) },
-      { id: 'tool-rect', label: 'Tool: Rectangle', group: 'Tools', shortcut: 'R', run: goCanvas(() => this.#canvas.chooseTool('rect')) },
-      { id: 'tool-ellipse', label: 'Tool: Ellipse', group: 'Tools', shortcut: 'O', run: goCanvas(() => this.#canvas.chooseTool('ellipse')) },
-      { id: 'tool-text', label: 'Tool: Text', group: 'Tools', shortcut: 'T', run: goCanvas(() => this.#canvas.chooseTool('text')) },
-      { id: 'tool-image', label: 'Tool: Insert Image', group: 'Tools', shortcut: 'I', run: goCanvas(() => this.#canvas.chooseTool('image')) },
-      { id: 'toggle-autolayout', label: 'Toggle Auto-Layout on Selected Frame', group: 'Tools', shortcut: 'A', run: goCanvas(() => this.#canvas.toggleAutoLayout()) },
-      // Artboard Presets
-      { id: 'art-mobile', label: 'Insert Artboard: Mobile (390×844)', group: 'Artboards', keywords: 'ios phone', run: goCanvas(() => this.#canvas.insertArtboardPreset('mobile')) },
-      { id: 'art-tablet', label: 'Insert Artboard: Tablet (768×1024)', group: 'Artboards', keywords: 'ipad', run: goCanvas(() => this.#canvas.insertArtboardPreset('tablet')) },
-      { id: 'art-desktop', label: 'Insert Artboard: Desktop (1440×900)', group: 'Artboards', keywords: 'web screen', run: goCanvas(() => this.#canvas.insertArtboardPreset('desktop')) },
-      { id: 'art-card', label: 'Insert Artboard: Card (400×320)', group: 'Artboards', keywords: 'component', run: goCanvas(() => this.#canvas.insertArtboardPreset('card')) },
-      // Camera & View
-      { id: 'zoom-fit', label: 'Zoom to Fit Page', group: 'View', shortcut: 'Shift+1', run: goCanvas(() => this.#canvas.zoomToFit()) },
-      { id: 'zoom-sel', label: 'Zoom to Selection', group: 'View', shortcut: 'Shift+2', run: goCanvas(() => this.#canvas.zoomToSelection()) },
-      { id: 'zoom-100', label: 'Reset Zoom to 100%', group: 'View', shortcut: 'Shift+0', run: goCanvas(() => this.#canvas.resetZoom()) },
-      { id: 'theme-toggle', label: 'Toggle Canvas Theme (Dark / Light)', group: 'View', run: () => { this.#canvas.toggleTheme(); this.#header.setThemeLabel(this.#canvas.getTheme()); } },
-      { id: 'nav-home', label: 'Go to Home & Templates', group: 'View', run: () => this.navigate('home') },
-      { id: 'nav-canvas', label: 'Go to Canvas Workbench', group: 'View', run: () => this.navigate('canvas') },
-      { id: 'nav-tokens', label: 'Go to Design Tokens Manager', group: 'View', run: () => this.navigate('tokens') },
-      { id: 'nav-shortcuts', label: 'Go to Keyboard Shortcuts', group: 'View', run: () => this.navigate('shortcuts') },
-      // Pages & Components
-      { id: 'page-new', label: 'Add New Page', group: 'Pages', run: goCanvas(() => this.#canvas.createPage()) },
-      { id: 'comp-create', label: 'Create Component Master from Selection', group: 'Components', run: goCanvas(() => this.#canvas.createComponent()) },
-      { id: 'comp-detach', label: 'Detach Component Instance', group: 'Components', run: goCanvas(() => this.#canvas.detachInstance()) },
-      // File & Export
-      { id: 'tpl-mobile', label: 'New from Template: Mobile App', group: 'File', run: () => this.openTemplate('mobile') },
-      { id: 'tpl-desktop', label: 'New from Template: Desktop Web', group: 'File', run: () => this.openTemplate('desktop') },
-      { id: 'tpl-card', label: 'New from Template: Component Card', group: 'File', run: () => this.openTemplate('card') },
-      { id: 'tpl-ds', label: 'New from Template: Design System Sheet', group: 'File', run: () => this.openTemplate('design-system') },
-      { id: 'file-open', label: 'Open .meinter File…', group: 'File', shortcut: 'Ctrl+O', run: () => void this.handleOpen() },
-      { id: 'file-save', label: 'Save Document', group: 'File', shortcut: 'Ctrl+S', run: () => void this.handleSave(false) },
-      { id: 'file-export', label: 'Export (SVG / PNG / HTML / Tailwind)…', group: 'Export', shortcut: 'Ctrl+Shift+E', run: () => openExportModal(this.#canvas, showToast) },
+  openPalette(): void {
+    const cmds = (): PaletteCommand[] => [
+      { id: 'home', label: 'Go to Home', group: 'View', run: () => this.navigate('home') },
+      { id: 'editor', label: 'Go to Editor', group: 'View', run: () => this.navigate('editor') },
+      { id: 'diff', label: 'View Latest Diff', group: 'View', run: () => this.navigate('diff') },
+      { id: 'new-html', label: 'New HTML + Tailwind Hero', group: 'Builder', run: () => this.startVfsTemplate('html-hero') },
+      { id: 'new-react', label: 'New React + Tailwind Card', group: 'Builder', run: () => this.startVfsTemplate('react-card') },
+      { id: 'attach', label: 'Attach Existing Repo…', group: 'Workspace', shortcut: 'Ctrl+O', run: () => this.#openConnect('attach') },
+      { id: 'vp-mob', label: 'Viewport: Mobile (390px)', group: 'Viewport', run: () => this.#setViewport('mobile') },
+      { id: 'vp-tab', label: 'Viewport: Tablet (768px)', group: 'Viewport', run: () => this.#setViewport('tablet') },
+      { id: 'vp-desk', label: 'Viewport: Desktop (1280px)', group: 'Viewport', run: () => this.#setViewport('desktop') },
+      { id: 'vp-full', label: 'Viewport: Full Width', group: 'Viewport', run: () => this.#setViewport('full') },
+      { id: 'mode-sel', label: 'Mode: Select', group: 'Mode', shortcut: 'V', run: () => this.#setToolMode('select') },
+      { id: 'mode-ins', label: 'Mode: Insert', group: 'Mode', shortcut: 'I', run: () => this.#setToolMode('insert') },
+      { id: 'mode-pre', label: 'Mode: Preview', group: 'Mode', shortcut: 'P', run: () => this.#setToolMode('preview') },
+      { id: 'undo', label: 'Undo Last Patch', group: 'Edit', shortcut: 'Ctrl+Z', run: () => void this.#undo() },
+      { id: 'redo', label: 'Redo Patch', group: 'Edit', shortcut: 'Ctrl+Shift+Z', run: () => void this.#redo() },
+      { id: 'ai', label: 'Copy AI Context', group: 'AI Bridge', shortcut: 'Ctrl+Shift+C', run: () => void this.#copyAiContext() },
+      { id: 'dl', label: 'Download Active File', group: 'Export', shortcut: 'Ctrl+S', run: () => void this.#downloadActiveFile() },
     ];
+    openCommandPalette(cmds);
+  }
 
-    for (const comp of this.#canvas.getComponents()) {
-      cmds.push({
-        id: `inst-${comp.id}`,
-        label: `Insert Instance: ${comp.name}`,
-        group: 'Components',
-        run: goCanvas(() => this.#canvas.instantiateComponent(comp.id)),
-      });
-    }
-    return cmds;
+  #bindGlobalShortcuts(): void {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        this.openPalette();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        this.#openConnect('attach');
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void this.#downloadActiveFile();
+        return;
+      }
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        void this.#copyAiContext();
+        return;
+      }
+      if (mod && e.key === '\\') {
+        e.preventDefault();
+        this.toggleLayersDock();
+        return;
+      }
+      if (typing) return;
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        void this.#undo();
+        return;
+      }
+      if (mod && ((e.shiftKey && e.key.toLowerCase() === 'z') || e.key.toLowerCase() === 'y')) {
+        e.preventDefault();
+        void this.#redo();
+        return;
+      }
+      if (this.#route !== 'editor') return;
+      const lower = e.key.toLowerCase();
+      if (lower === 'v') this.#setToolMode('select');
+      else if (lower === 'i') this.#setToolMode('insert');
+      else if (lower === 'p') this.#setToolMode('preview');
+      else if (e.altKey && e.key === '1') this.#setViewport('mobile');
+      else if (e.altKey && e.key === '2') this.#setViewport('tablet');
+      else if (e.altKey && e.key === '3') this.#setViewport('desktop');
+      else if (e.altKey && e.key === '4') this.#setViewport('full');
+      else if (e.shiftKey && e.key === '0') this.#stage.setZoom(1);
+    };
+    window.addEventListener('keydown', onKey);
+    this.#cleanups.push(() => window.removeEventListener('keydown', onKey));
+  }
+
+  #updateStatus(): void {
+    const snap = this.#client?.getSnapshot();
+    const backendLabel = !snap
+      ? 'Ready (No Workspace)'
+      : snap.backend === 'daemon'
+        ? 'Daemon Connected'
+        : 'VFS Builder';
+    const selLabel = this.#selectedNode
+      ? `<${this.#selectedNode.tag}> · ${this.#selectedNode.loc.line}:${this.#selectedNode.loc.col}`
+      : 'No selection';
+    const vpWidth =
+      this.#stage.viewport === 'mobile'
+        ? '390px'
+        : this.#stage.viewport === 'tablet'
+          ? '768px'
+          : this.#stage.viewport === 'desktop'
+            ? '1280px'
+            : 'Full';
+    this.#statusBar.setState({
+      backendLabel,
+      offline: false,
+      fileLabel: this.#activeFile,
+      selectionLabel: selLabel,
+      viewportLabel: `${vpWidth} · ${Math.round(this.#stage.zoom * 100)}%`,
+      statusText: this.#dirty ? 'Modified' : undefined,
+    });
   }
 
   dispose(): void {
-    for (const cleanup of this.#cleanups) cleanup();
-    this.#stageResizeObserver?.disconnect();
-    this.#taskbar?.dispose();
-    this.#windowChrome.dispose();
-    this.#canvas.dispose();
-    this.#hiddenImageInput.remove();
+    this.#stage.dispose();
+    for (const fn of this.#cleanups) fn();
+    this.#cleanups = [];
   }
 }

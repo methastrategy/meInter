@@ -1,0 +1,286 @@
+/**
+ * meInter v2 Local Loopback Daemon (Node 24 — zero external dependencies).
+ * Run: `npm run daemon`
+ *
+ * Security invariants:
+ * - Binds strictly to `127.0.0.1`
+ * - Requires ephemeral random `X-MeInter-Token` (or `token` query param on proxy/iframe)
+ * - Enforces Origin allowlist and sandboxed workspace-root file paths
+ * - Never executes shell commands
+ */
+
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import {
+  DEFAULT_ALLOWED_ORIGINS,
+  isAllowedOrigin,
+  resolveSafePath,
+  validateLoopbackTargetUrl,
+  verifyToken,
+} from './security.ts';
+import {
+  proxyHttpToDevServer,
+  proxyWebSocketUpgrade,
+  serveStaticWorkspaceHtml,
+} from './proxy.ts';
+import { getFrameBridgeScript } from '../src/code-engine/frame-bridge-script.ts';
+
+const PORT = Number.parseInt(process.env.MEINTER_DAEMON_PORT ?? '5185', 10);
+const HOST = '127.0.0.1';
+const TOKEN = process.env.MEINTER_DAEMON_TOKEN?.trim() || crypto.randomBytes(24).toString('hex');
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'target', '.next', '.turbo']);
+
+interface ActiveWorkspace {
+  mode: 'builder' | 'code-first';
+  rootDir: string;
+  targetUrl?: string;
+  entryFile: string;
+  name: string;
+}
+
+let activeWorkspace: ActiveWorkspace | null = null;
+let lastNonce = 'meinter-default';
+
+function detectKind(p: string): string {
+  const lower = p.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
+  if (lower.endsWith('.tsx')) return 'tsx';
+  if (lower.endsWith('.jsx')) return 'jsx';
+  if (lower.endsWith('.css')) return 'css';
+  if (lower.endsWith('.json')) return 'json';
+  return 'other';
+}
+
+async function listWorkspaceFiles(rootDir: string, prefix = '', out: Array<{ path: string; kind: string; size: number }> = []) {
+  if (out.length >= 250) return out;
+  const entries = await readdir(path.join(rootDir, prefix), { withFileTypes: true });
+  for (const entry of entries) {
+    if (out.length >= 250) break;
+    if (SKIP_DIRS.has(entry.name)) continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      await listWorkspaceFiles(rootDir, rel, out);
+    } else if (entry.isFile()) {
+      const info = await stat(path.join(rootDir, rel));
+      out.push({ path: rel.replace(/\\/g, '/'), kind: detectKind(rel), size: info.size });
+    }
+  }
+  return out;
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > 8 * 1024 * 1024) throw new Error('Payload too large');
+    chunks.push(buf);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown, origin?: string): void {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  };
+  if (origin && isAllowedOrigin(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, X-MeInter-Token';
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+  }
+  res.writeHead(status, headers);
+  res.end(JSON.stringify(body));
+}
+
+function inferEntryFile(files: Array<{ path: string }>): string {
+  const preferred = ['src/App.tsx', 'src/App.jsx', 'app/page.tsx', 'index.html'];
+  for (const p of preferred) {
+    if (files.some((f) => f.path === p)) return p;
+  }
+  return files[0]?.path ?? 'index.html';
+}
+
+const server = http.createServer(async (req, res) => {
+  const origin = req.headers.origin;
+  if (!isAllowedOrigin(origin, DEFAULT_ALLOWED_ORIGINS)) {
+    sendJson(res, 403, { error: 'Origin not allowed' });
+    return;
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': origin ?? '*',
+      'Access-Control-Allow-Headers': 'Content-Type, X-MeInter-Token',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    });
+    res.end();
+    return;
+  }
+
+  const parsedUrl = new URL(req.url ?? '/', `http://${HOST}:${PORT}`);
+  const headerToken = req.headers['x-meinter-token'];
+  const queryToken = parsedUrl.searchParams.get('token');
+  const providedToken = typeof headerToken === 'string' ? headerToken : queryToken;
+
+  // Proxy requests allow session token bootstrap via query param
+  if (parsedUrl.pathname.startsWith('/proxy')) {
+    if (!activeWorkspace) {
+      sendJson(res, 404, { error: 'No workspace attached' }, origin);
+      return;
+    }
+    const nonce = parsedUrl.searchParams.get('nonce') || lastNonce;
+    if (parsedUrl.pathname === '/proxy/' || parsedUrl.pathname === '/proxy') {
+      if (!verifyToken(TOKEN, providedToken)) {
+        sendJson(res, 401, { error: 'Invalid daemon token' }, origin);
+        return;
+      }
+      lastNonce = nonce;
+    }
+    const bridgeScript = getFrameBridgeScript(lastNonce);
+    const subPath = parsedUrl.pathname.replace(/^\/proxy/, '') || '/';
+    try {
+      if (activeWorkspace.targetUrl) {
+        const cleanSearch = new URLSearchParams(parsedUrl.searchParams);
+        cleanSearch.delete('token');
+        cleanSearch.delete('nonce');
+        const qs = cleanSearch.toString();
+        proxyHttpToDevServer(req, res, activeWorkspace.targetUrl, qs ? `${subPath}?${qs}` : subPath, bridgeScript);
+      } else {
+        await serveStaticWorkspaceHtml(res, activeWorkspace.rootDir, subPath, bridgeScript);
+      }
+    } catch (err) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : 'Proxy error' }, origin);
+    }
+    return;
+  }
+
+  if (!verifyToken(TOKEN, providedToken)) {
+    sendJson(res, 401, { error: 'Unauthorized: missing or invalid X-MeInter-Token' }, origin);
+    return;
+  }
+
+  try {
+    if (req.method === 'GET' && parsedUrl.pathname === '/api/health') {
+      sendJson(res, 200, { ok: true, version: '2.0.0', hasWorkspace: Boolean(activeWorkspace) }, origin);
+      return;
+    }
+
+    if (req.method === 'POST' && parsedUrl.pathname === '/api/workspace/open') {
+      const body = await readJsonBody(req);
+      const rootDir = String(body.rootDir ?? '').trim();
+      const mode = body.mode === 'builder' ? 'builder' : 'code-first';
+      const targetUrl = body.targetUrl ? String(body.targetUrl).trim() : undefined;
+      if (!rootDir) {
+        sendJson(res, 400, { error: 'rootDir is required' }, origin);
+        return;
+      }
+      if (targetUrl) validateLoopbackTargetUrl(targetUrl);
+      const files = await listWorkspaceFiles(path.resolve(rootDir));
+      const entryFile = inferEntryFile(files);
+      activeWorkspace = {
+        mode,
+        rootDir: path.resolve(rootDir),
+        targetUrl,
+        entryFile,
+        name: path.basename(path.resolve(rootDir)),
+      };
+      sendJson(res, 200, {
+        mode,
+        backend: 'daemon',
+        name: activeWorkspace.name,
+        entryFile,
+        files,
+        rootDir: activeWorkspace.rootDir,
+        targetUrl,
+      }, origin);
+      return;
+    }
+
+    if (req.method === 'POST' && parsedUrl.pathname === '/api/workspace/scaffold') {
+      const body = await readJsonBody(req);
+      const rootDir = path.resolve(String(body.rootDir ?? '').trim());
+      const entryFile = String(body.entryFile ?? 'index.html');
+      const name = String(body.name ?? path.basename(rootDir));
+      const filesMap = (body.files ?? {}) as Record<string, string>;
+      if (!rootDir || typeof filesMap !== 'object') {
+        sendJson(res, 400, { error: 'rootDir and files are required' }, origin);
+        return;
+      }
+      await mkdir(rootDir, { recursive: true });
+      for (const [rel, content] of Object.entries(filesMap)) {
+        const dest = resolveSafePath(rootDir, rel, false);
+        await mkdir(path.dirname(dest), { recursive: true });
+        await writeFile(dest, String(content), 'utf8');
+      }
+      const files = await listWorkspaceFiles(rootDir);
+      activeWorkspace = { mode: 'builder', rootDir, entryFile, name };
+      sendJson(res, 200, {
+        mode: 'builder',
+        backend: 'daemon',
+        name,
+        entryFile,
+        files,
+        rootDir,
+      }, origin);
+      return;
+    }
+
+    if (!activeWorkspace) {
+      sendJson(res, 400, { error: 'No active workspace' }, origin);
+      return;
+    }
+
+    if (req.method === 'GET' && parsedUrl.pathname === '/api/files') {
+      const files = await listWorkspaceFiles(activeWorkspace.rootDir);
+      sendJson(res, 200, { files }, origin);
+      return;
+    }
+
+    if (req.method === 'GET' && parsedUrl.pathname === '/api/file') {
+      const rel = parsedUrl.searchParams.get('path') ?? '';
+      const safe = resolveSafePath(activeWorkspace.rootDir, rel);
+      const content = await readFile(safe, 'utf8');
+      sendJson(res, 200, { path: rel, content }, origin);
+      return;
+    }
+
+    if (req.method === 'POST' && parsedUrl.pathname === '/api/patch') {
+      const body = await readJsonBody(req);
+      const rel = String(body.file ?? '');
+      const after = String(body.after ?? '');
+      const expectedBefore = typeof body.expectedBefore === 'string' ? body.expectedBefore : undefined;
+      const safe = resolveSafePath(activeWorkspace.rootDir, rel);
+      if (expectedBefore !== undefined) {
+        const current = await readFile(safe, 'utf8');
+        if (current !== expectedBefore) {
+          sendJson(res, 409, { error: 'File changed on disk since last read; reload before patching' }, origin);
+          return;
+        }
+      }
+      await writeFile(safe, after, 'utf8');
+      sendJson(res, 200, { ok: true, file: rel }, origin);
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Not found' }, origin);
+  } catch (err) {
+    sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal daemon error' }, origin);
+  }
+});
+
+server.on('upgrade', (req, socket, head) => {
+  if (!activeWorkspace?.targetUrl) {
+    socket.destroy();
+    return;
+  }
+  proxyWebSocketUpgrade(req, socket, head, activeWorkspace.targetUrl);
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[meInter daemon] Listening on http://${HOST}:${PORT}`);
+  console.log(`[meInter daemon] Token: ${TOKEN}`);
+});

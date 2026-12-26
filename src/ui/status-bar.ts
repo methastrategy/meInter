@@ -1,14 +1,16 @@
 /**
- * Zone 4: 26px Hairline Status Bar displaying GPU backend, zoom %, selection, active page, and RAM privacy.
+ * Zone 4: 26px Hairline Status Bar displaying engine mode (VFS / Daemon),
+ * active file, selection, viewport/zoom, and local privacy guarantee.
  */
 
 export interface StatusBarHandle {
   element: HTMLElement;
   setState: (state: {
-    backend: string;
-    zoomPct: number;
-    selectionCount: number;
-    pageName: string;
+    backendLabel: string;
+    offline?: boolean;
+    fileLabel: string;
+    selectionLabel: string;
+    viewportLabel: string;
     statusText?: string;
   }) => void;
 }
@@ -22,36 +24,36 @@ export function createStatusBar(): StatusBarHandle {
     <div class="mi-status-left">
       <span class="mi-status-chip">
         <span class="mi-status-dot" data-role="dot"></span>
-        <strong data-role="backend">Initializing…</strong>
+        <strong data-role="backend">VFS Builder</strong>
       </span>
       <span class="mi-status-divider"></span>
-      <span class="mi-status-chip" data-role="page">Page 1</span>
+      <span class="mi-status-chip" data-role="file">index.html</span>
       <span class="mi-status-divider"></span>
-      <span class="mi-status-chip" data-role="selection">0 selected</span>
+      <span class="mi-status-chip" data-role="selection">No selection</span>
       <span class="mi-status-chip" data-role="extra" hidden></span>
     </div>
     <div class="mi-status-right">
-      <span class="mi-status-chip"><strong data-role="zoom">100%</strong></span>
+      <span class="mi-status-chip"><strong data-role="viewport">1280px · 100%</strong></span>
       <span class="mi-status-divider"></span>
-      <span class="mi-status-chip">100% Local RAM · Zero Cloud</span>
+      <span class="mi-status-chip">100% Local · Zero Cloud</span>
     </div>
   `;
 
   const dotEl = bar.querySelector('[data-role="dot"]') as HTMLElement;
   const backendEl = bar.querySelector('[data-role="backend"]') as HTMLElement;
-  const pageEl = bar.querySelector('[data-role="page"]') as HTMLElement;
+  const fileEl = bar.querySelector('[data-role="file"]') as HTMLElement;
   const selEl = bar.querySelector('[data-role="selection"]') as HTMLElement;
-  const zoomEl = bar.querySelector('[data-role="zoom"]') as HTMLElement;
+  const vpEl = bar.querySelector('[data-role="viewport"]') as HTMLElement;
   const extraEl = bar.querySelector('[data-role="extra"]') as HTMLElement;
 
   return {
     element: bar,
-    setState({ backend, zoomPct, selectionCount, pageName, statusText }) {
-      backendEl.textContent = backend;
-      dotEl.classList.toggle('is-offline', backend.toLowerCase() === 'offline');
-      pageEl.textContent = pageName;
-      selEl.textContent = `${selectionCount} selected`;
-      zoomEl.textContent = `${zoomPct}%`;
+    setState({ backendLabel, offline, fileLabel, selectionLabel, viewportLabel, statusText }) {
+      backendEl.textContent = backendLabel;
+      dotEl.classList.toggle('is-offline', Boolean(offline));
+      fileEl.textContent = fileLabel;
+      selEl.textContent = selectionLabel;
+      vpEl.textContent = viewportLabel;
       if (statusText) {
         extraEl.textContent = statusText;
         extraEl.hidden = false;
