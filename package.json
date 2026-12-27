@@ -1,7 +1,7 @@
 {
   "name": "@mecraft/meinter",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.0",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -12,6 +12,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.daemon.json --noEmit",
     "test": "vitest run",
     "daemon": "node --experimental-strip-types daemon/server.ts",
+    "mcp:build": "node -e \"import('esbuild').then(e => e.build({ entryPoints: ['mcp/server.ts'], bundle: true, platform: 'node', format: 'esm', outfile: 'dist/mcp-server.mjs' }))\"",
+    "mcp": "node dist/mcp-server.mjs",
     "desktop:dev": "tauri dev",
     "dev:live": "powershell.exe -NoProfile -Command \"$env:CARGO_TARGET_DIR='C:\\.cargo-target'; npm run desktop:dev\"",
     "desktop:build": "tauri build"
