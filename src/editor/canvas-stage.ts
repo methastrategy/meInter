@@ -4,13 +4,18 @@
  */
 
 import type {
+  AuditReport,
+  AuditSnapshot,
   BridgeFrameToHost,
   BridgeHostToFrame,
   DOMRectLike,
   DomTreeNode,
   EditorToolMode,
   SelectedNodeInfo,
+  StatePinConfig,
   ViewportPresetId,
+  WaapiAction,
+  WaapiState,
 } from '../code-engine/types.js';
 
 export const VIEWPORT_WIDTHS: Record<ViewportPresetId, number | null> = {
@@ -25,6 +30,11 @@ export interface CanvasStageCallbacks {
   onSelect: (node: SelectedNodeInfo | null) => void;
   onInsertTarget: (node: SelectedNodeInfo) => void;
   onInlineCommit: (id: string, text: string) => void;
+  onWaapiState?: (state: WaapiState) => void;
+  onAuditData?: (snapshot: AuditSnapshot) => void;
+  onOpenAuditTab?: () => void;
+  onStatePinChange?: (config: StatePinConfig) => void;
+  onSplitChange?: (enabled: boolean) => void;
 }
 
 export interface RedlineGuide {
@@ -108,9 +118,17 @@ export class CanvasStage {
   readonly element = document.createElement('section');
   readonly #viewportBar = document.createElement('div');
   readonly #vpLabel = document.createElement('strong');
+  readonly #splitBtn = document.createElement('button');
+  readonly #auditBadge = document.createElement('button');
+  readonly #pinBtns = new Map<string, HTMLButtonElement>();
+  readonly #canvasRow = document.createElement('div');
   readonly #frameScaler = document.createElement('div');
   readonly #frameWrap = document.createElement('div');
   readonly #iframe = document.createElement('iframe');
+  readonly #splitScaler = document.createElement('div');
+  readonly #splitWrap = document.createElement('div');
+  readonly #splitIframe = document.createElement('iframe');
+  readonly #splitLabel = document.createElement('div');
   readonly #gizmoLayer = document.createElement('div');
   readonly #redlineLayer = document.createElement('div');
   readonly #hoverBox = document.createElement('div');
@@ -125,11 +143,15 @@ export class CanvasStage {
   #viewport: ViewportPresetId = 'desktop';
   #zoom = 1;
   #autoFit = true;
+  #splitMode = false;
+  #statePin: StatePinConfig = { hover: false, focus: false, reducedMotion: false, theme: 'auto', textZoom: 100 };
+  #lastTarget: { srcdoc?: string; src?: string } | null = null;
   #selectedNode: SelectedNodeInfo | null = null;
   #expectedFrameOrigin = 'null';
   #framePostTargetOrigin = '*';
   #resizeObserver: ResizeObserver | null = null;
   #resizeRaf = 0;
+  #auditTimer: ReturnType<typeof setTimeout> | null = null;
   #messageListener: (e: MessageEvent) => void;
 
   constructor(callbacks: CanvasStageCallbacks) {
@@ -139,7 +161,66 @@ export class CanvasStage {
 
     this.#viewportBar.className = 'mi-viewport-bar';
     this.#vpLabel.textContent = '1280px · 100%';
-    this.#viewportBar.append('Viewport ', this.#vpLabel);
+
+    const makeBarBtn = (label: string, title: string, onClick: () => void) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mi-vp-tool-btn';
+      btn.textContent = label;
+      btn.title = title;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.addEventListener('click', onClick);
+      return btn;
+    };
+
+    const makeBarSep = () => {
+      const s = document.createElement('span');
+      s.className = 'mi-vp-sep';
+      return s;
+    };
+
+    this.#splitBtn.type = 'button';
+    this.#splitBtn.className = 'mi-vp-tool-btn';
+    this.#splitBtn.textContent = 'Split';
+    this.#splitBtn.title = 'Side-by-side Mobile (390px) + Desktop preview';
+    this.#splitBtn.setAttribute('aria-pressed', 'false');
+    this.#splitBtn.addEventListener('click', () => this.setSplitMode(!this.#splitMode));
+
+    const hoverPin = makeBarBtn(':hover', 'Simulate :hover styles', () => this.setStatePin({ hover: !this.#statePin.hover }));
+    const focusPin = makeBarBtn(':focus', 'Simulate :focus-visible outline', () => this.setStatePin({ focus: !this.#statePin.focus }));
+    const rmPin = makeBarBtn('RM', 'Simulate prefers-reduced-motion: reduce', () => this.setStatePin({ reducedMotion: !this.#statePin.reducedMotion }));
+    const themePin = makeBarBtn('Theme', 'Cycle preview color scheme (Auto / Dark / Light)', () => {
+      const next = this.#statePin.theme === 'auto' ? 'light' : this.#statePin.theme === 'light' ? 'dark' : 'auto';
+      this.setStatePin({ theme: next });
+    });
+    const zoomPin = makeBarBtn('200%', 'Simulate 200% root text zoom', () => {
+      this.setStatePin({ textZoom: this.#statePin.textZoom === 200 ? 100 : 200 });
+    });
+    this.#pinBtns.set('hover', hoverPin);
+    this.#pinBtns.set('focus', focusPin);
+    this.#pinBtns.set('rm', rmPin);
+    this.#pinBtns.set('theme', themePin);
+    this.#pinBtns.set('zoom', zoomPin);
+
+    this.#auditBadge.type = 'button';
+    this.#auditBadge.className = 'mi-audit-badge';
+    this.#auditBadge.textContent = 'Audit --';
+    this.#auditBadge.title = 'Open Live Audit HUD';
+    this.#auditBadge.addEventListener('click', () => this.#callbacks.onOpenAuditTab?.());
+
+    this.#viewportBar.append(
+      this.#vpLabel,
+      makeBarSep(),
+      this.#splitBtn,
+      makeBarSep(),
+      hoverPin,
+      focusPin,
+      rmPin,
+      themePin,
+      zoomPin,
+      makeBarSep(),
+      this.#auditBadge,
+    );
 
     this.#frameWrap.className = 'mi-viewport-frame';
     this.#frameWrap.style.width = '1280px';
@@ -148,6 +229,22 @@ export class CanvasStage {
     this.#iframe.title = 'meInter Live Preview';
     this.#iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
     this.#iframe.setAttribute('referrerpolicy', 'no-referrer');
+
+    this.#splitLabel.className = 'mi-split-label';
+    this.#splitLabel.textContent = 'Mobile 390px';
+    this.#splitIframe.title = 'meInter Mobile Split Preview (390px)';
+    this.#splitIframe.setAttribute('sandbox', 'allow-scripts allow-forms');
+    this.#splitIframe.setAttribute('referrerpolicy', 'no-referrer');
+    this.#splitWrap.className = 'mi-viewport-frame mi-split-frame';
+    this.#splitWrap.style.width = '390px';
+    this.#splitWrap.style.height = '700px';
+    this.#splitWrap.append(this.#splitIframe);
+    this.#splitScaler.className = 'mi-split-col';
+    const splitBox = document.createElement('div');
+    splitBox.className = 'mi-viewport-scaler';
+    splitBox.append(this.#splitWrap);
+    this.#splitScaler.append(this.#splitLabel, splitBox);
+    this.#splitScaler.hidden = true;
 
     this.#gizmoLayer.className = 'mi-gizmo-layer';
     this.#hoverBox.className = 'mi-gizmo-hover';
@@ -167,10 +264,13 @@ export class CanvasStage {
     this.#frameScaler.className = 'mi-viewport-scaler';
     this.#frameScaler.append(this.#frameWrap);
 
+    this.#canvasRow.className = 'mi-canvas-row';
+    this.#canvasRow.append(this.#splitScaler, this.#frameScaler);
+
     this.#banner.className = 'mi-gizmo-banner';
     this.#banner.hidden = true;
 
-    this.element.append(this.#viewportBar, this.#frameScaler, this.#banner);
+    this.element.append(this.#viewportBar, this.#canvasRow, this.#banner);
     this.applyViewport();
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -208,6 +308,116 @@ export class CanvasStage {
     return this.#selectedNode;
   }
 
+  get splitMode(): boolean {
+    return this.#splitMode;
+  }
+
+  get statePin(): StatePinConfig {
+    return { ...this.#statePin };
+  }
+
+  setSplitMode(enabled: boolean): void {
+    this.#splitMode = enabled;
+    this.#splitBtn.classList.toggle('is-active', enabled);
+    this.#splitBtn.setAttribute('aria-pressed', String(enabled));
+    this.#splitScaler.hidden = !enabled;
+    this.#canvasRow.classList.toggle('is-split', enabled);
+    if (enabled && this.#lastTarget) {
+      this.#loadIntoFrame(this.#splitIframe, this.#lastTarget, true);
+    }
+    this.applyViewport();
+    this.#callbacks.onSplitChange?.(enabled);
+  }
+
+  setStatePin(partial: Partial<StatePinConfig>): void {
+    this.#statePin = { ...this.#statePin, ...partial };
+    this.#syncPinButtons();
+    this.#post({ channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:state-pin', config: this.#statePin }, true);
+    this.#scheduleAudit(180);
+    this.#callbacks.onStatePinChange?.(this.statePin);
+  }
+
+  previewMotion(css: string, targetId?: string, key?: string): void {
+    this.#post({ channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:preview-motion', css, targetId, key }, true);
+    this.#scheduleAudit(250);
+  }
+
+  clearMotionPreview(): void {
+    this.#post({ channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:clear-motion-preview' }, true);
+  }
+
+  controlWaapi(action: WaapiAction, opts: { rate?: number; progress?: number } = {}): void {
+    this.#post({
+      channel: 'meinter-bridge',
+      nonce: this.#nonce,
+      type: 'mi:waapi-control',
+      action,
+      rate: opts.rate,
+      progress: opts.progress,
+    }, true);
+  }
+
+  requestAudit(): void {
+    this.#post({ channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:request-audit' });
+  }
+
+  setAuditSummary(report: AuditReport | null): void {
+    this.#auditBadge.classList.remove('is-ok', 'is-warn', 'is-error');
+    if (!report) {
+      this.#auditBadge.textContent = 'Audit --';
+      return;
+    }
+    if (report.errorCount > 0) {
+      this.#auditBadge.classList.add('is-error');
+      this.#auditBadge.textContent = `Audit ${report.score} · ${report.errorCount} err`;
+    } else if (report.warnCount > 0) {
+      this.#auditBadge.classList.add('is-warn');
+      this.#auditBadge.textContent = `Audit ${report.score} · ${report.warnCount} warn`;
+    } else {
+      this.#auditBadge.classList.add('is-ok');
+      this.#auditBadge.textContent = `Audit ${report.score} · Pass`;
+    }
+  }
+
+  #syncPinButtons(): void {
+    const hover = this.#pinBtns.get('hover');
+    const focus = this.#pinBtns.get('focus');
+    const rm = this.#pinBtns.get('rm');
+    const theme = this.#pinBtns.get('theme');
+    const zoom = this.#pinBtns.get('zoom');
+    if (hover) {
+      hover.classList.toggle('is-active', this.#statePin.hover);
+      hover.setAttribute('aria-pressed', String(this.#statePin.hover));
+    }
+    if (focus) {
+      focus.classList.toggle('is-active', this.#statePin.focus);
+      focus.setAttribute('aria-pressed', String(this.#statePin.focus));
+    }
+    if (rm) {
+      rm.classList.toggle('is-active', this.#statePin.reducedMotion);
+      rm.setAttribute('aria-pressed', String(this.#statePin.reducedMotion));
+    }
+    if (theme) {
+      const label = this.#statePin.theme === 'auto' ? 'Theme' : this.#statePin.theme === 'light' ? 'Light' : 'Dark';
+      theme.textContent = label;
+      theme.classList.toggle('is-active', this.#statePin.theme !== 'auto');
+      theme.setAttribute('aria-pressed', String(this.#statePin.theme !== 'auto'));
+    }
+    if (zoom) {
+      const zoomed = this.#statePin.textZoom === 200;
+      zoom.classList.toggle('is-active', zoomed);
+      zoom.setAttribute('aria-pressed', String(zoomed));
+    }
+  }
+
+  #scheduleAudit(delayMs = 260): void {
+    if (this.#auditTimer) clearTimeout(this.#auditTimer);
+    this.#auditTimer = setTimeout(() => {
+      this.#auditTimer = null;
+      this.requestAudit();
+    }, delayMs);
+  }
+
   clearSelection(): void {
     this.#selectedNode = null;
     this.#hoverBox.hidden = true;
@@ -215,20 +425,36 @@ export class CanvasStage {
     this.#redlineLayer.replaceChildren();
   }
 
+  remapSelectedId(nextId: string): void {
+    if (this.#selectedNode) {
+      this.#selectedNode = { ...this.#selectedNode, id: nextId };
+    }
+  }
+
   loadPreview(target: { srcdoc?: string; src?: string }, opts: { preserveSelection?: boolean } = {}): void {
+    this.#lastTarget = target;
     this.#hoverBox.hidden = true;
     if (!opts.preserveSelection) {
       this.#selectedNode = null;
       this.#selectBox.hidden = true;
     }
+    this.#loadIntoFrame(this.#iframe, target, false);
+    if (this.#splitMode) {
+      this.#loadIntoFrame(this.#splitIframe, target, true);
+    }
+  }
+
+  #loadIntoFrame(frame: HTMLIFrameElement, target: { srcdoc?: string; src?: string }, isSecondary: boolean): void {
     if (target.srcdoc !== undefined) {
-      this.#expectedFrameOrigin = 'null';
-      this.#framePostTargetOrigin = '*';
-      this.#iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
-      this.#iframe.removeAttribute('src');
+      if (!isSecondary) {
+        this.#expectedFrameOrigin = 'null';
+        this.#framePostTargetOrigin = '*';
+      }
+      frame.setAttribute('sandbox', 'allow-scripts allow-forms');
+      frame.removeAttribute('src');
       // Ensure iframe has a laid-out box before srcdoc initializes its subframe viewport.
-      void this.#iframe.getBoundingClientRect();
-      this.#iframe.srcdoc = target.srcdoc;
+      void frame.getBoundingClientRect();
+      frame.srcdoc = target.srcdoc;
     } else if (target.src !== undefined) {
       let isCrossOrigin = false;
       let targetOrigin = 'null';
@@ -240,14 +466,16 @@ export class CanvasStage {
         isCrossOrigin = false;
       }
       // Never grant allow-same-origin to a same-origin iframe (blocks access to parent storage/DOM).
-      this.#iframe.setAttribute(
+      frame.setAttribute(
         'sandbox',
         isCrossOrigin ? 'allow-scripts allow-same-origin allow-forms' : 'allow-scripts allow-forms',
       );
-      this.#expectedFrameOrigin = isCrossOrigin ? targetOrigin : 'null';
-      this.#framePostTargetOrigin = isCrossOrigin ? targetOrigin : '*';
-      this.#iframe.removeAttribute('srcdoc');
-      this.#iframe.src = target.src;
+      if (!isSecondary) {
+        this.#expectedFrameOrigin = isCrossOrigin ? targetOrigin : 'null';
+        this.#framePostTargetOrigin = isCrossOrigin ? targetOrigin : '*';
+      }
+      frame.removeAttribute('srcdoc');
+      frame.src = target.src;
     }
   }
 
@@ -283,6 +511,33 @@ export class CanvasStage {
 
   applyViewport(): void {
     const px = VIEWPORT_WIDTHS[this.#viewport];
+    const stageWidth = this.element.clientWidth > 80 ? this.element.clientWidth - 40 : (px ?? 1280);
+    if (this.#splitMode) {
+      const mobileW = 390;
+      const baseH = 700;
+      const desktopW = px ?? 1280;
+      const gap = 16;
+      const scale = Math.max(0.28, Math.min(1, Math.floor(((stageWidth - gap) / (mobileW + desktopW)) * 100) / 100));
+      const splitBox = this.#splitScaler.querySelector('.mi-viewport-scaler') as HTMLElement | null;
+      if (splitBox) {
+        splitBox.style.width = `${Math.round(mobileW * scale)}px`;
+        splitBox.style.height = `${Math.round(baseH * scale)}px`;
+      }
+      this.#splitWrap.style.width = `${mobileW}px`;
+      this.#splitWrap.style.height = `${baseH}px`;
+      this.#splitWrap.style.transform = scale === 1 ? '' : `scale(${scale})`;
+
+      this.#frameWrap.style.width = `${desktopW}px`;
+      this.#frameWrap.style.height = `${baseH}px`;
+      this.#frameWrap.style.minHeight = '';
+      this.#frameWrap.style.transform = scale === 1 ? '' : `scale(${scale})`;
+      this.#frameScaler.style.width = `${Math.round(desktopW * scale)}px`;
+      this.#frameScaler.style.height = `${Math.round(baseH * scale)}px`;
+      this.#zoom = scale;
+      this.#vpLabel.textContent = `Split 390+${desktopW} · ${Math.round(scale * 100)}%`;
+      return;
+    }
+
     if (px === null) {
       this.#zoom = 1;
       this.#frameScaler.style.width = '100%';
@@ -299,7 +554,7 @@ export class CanvasStage {
     let effectiveZoom = this.#zoom;
     let isFit = false;
     if (this.#autoFit) {
-      const avail = this.element.clientWidth > 80 ? this.element.clientWidth - 40 : px;
+      const avail = stageWidth;
       effectiveZoom = Math.max(0.35, Math.min(1, Math.floor((avail / px) * 100) / 100));
       isFit = effectiveZoom < 0.99;
       this.#zoom = effectiveZoom;
@@ -335,14 +590,21 @@ export class CanvasStage {
       cancelAnimationFrame(this.#resizeRaf);
       this.#resizeRaf = 0;
     }
+    if (this.#auditTimer) {
+      clearTimeout(this.#auditTimer);
+      this.#auditTimer = null;
+    }
     this.#resizeObserver?.disconnect();
     this.#resizeObserver = null;
     window.removeEventListener('message', this.#messageListener);
   }
 
-  #post(msg: BridgeHostToFrame): void {
+  #post(msg: BridgeHostToFrame, mirrorToSplit = false): void {
     try {
       this.#iframe.contentWindow?.postMessage(msg, this.#framePostTargetOrigin);
+      if (mirrorToSplit && this.#splitMode) {
+        this.#splitIframe.contentWindow?.postMessage(msg, this.#framePostTargetOrigin);
+      }
     } catch {
       /* iframe not ready */
     }
@@ -357,9 +619,25 @@ export class CanvasStage {
     switch (data.type) {
       case 'mi:ready':
         this.#post({ channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:mode', mode: this.#mode });
+        if (this.#splitMode) {
+          try {
+            this.#splitIframe.contentWindow?.postMessage(
+              { channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:mode', mode: 'preview' },
+              this.#framePostTargetOrigin,
+            );
+          } catch { /* ignore */ }
+        }
+        this.#post({ channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:state-pin', config: this.#statePin }, true);
         if (this.#selectedNode) {
           this.#post({ channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:select-id', id: this.#selectedNode.id });
         }
+        this.#scheduleAudit(300);
+        break;
+      case 'mi:waapi-state':
+        this.#callbacks.onWaapiState?.(data.state);
+        break;
+      case 'mi:audit-data':
+        this.#callbacks.onAuditData?.(data.snapshot);
         break;
       case 'mi:tree':
         this.#callbacks.onTree(data.tree);

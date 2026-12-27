@@ -39,6 +39,117 @@ export interface SelectedNodeInfo {
   outerHtmlSnippet: string;
   childrenCount: number;
   hasTextOnly?: boolean;
+  effectiveBg?: string;
+  motionKey?: string;
+}
+
+export type MotionEffectKind = 'none' | 'fade-in' | 'slide-up' | 'slide-down' | 'scale-in' | 'clip-wipe';
+export type MotionEasingMode = 'ease-out' | 'spring' | 'exit-fast';
+export type MotionScrollTimeline = 'none' | 'scroll' | 'view';
+export type SurfaceEffectKind = 'hairline' | 'grain' | 'spotlight';
+
+export interface SpringConfig {
+  stiffness: number;
+  damping: number;
+  mass: number;
+}
+
+export interface MotionSpec {
+  key: string;
+  effect: MotionEffectKind;
+  easingMode: MotionEasingMode;
+  spring: SpringConfig;
+  durationMs: number;
+  delayMs: number;
+  scrollTimeline: MotionScrollTimeline;
+  scrollRange: string;
+  viewTransitionName: string;
+  mpaViewTransition: boolean;
+  surface: SurfaceEffectKind[];
+}
+
+export interface StatePinConfig {
+  hover: boolean;
+  focus: boolean;
+  reducedMotion: boolean;
+  theme: 'auto' | 'dark' | 'light';
+  textZoom: 100 | 150 | 200;
+}
+
+export type WaapiAction = 'play' | 'pause' | 'replay' | 'rate' | 'seek';
+
+export interface WaapiState {
+  count: number;
+  playing: boolean;
+  rate: number;
+  progress: number;
+  durationMs: number;
+  reducedMotion?: boolean;
+}
+
+export type ContrastLevel = 'AAA' | 'AA' | 'AA-large' | 'FAIL';
+
+export interface ContrastIssue {
+  id: string;
+  tag: string;
+  color: string;
+  backgroundColor: string;
+  fontSize: number;
+  fontWeight: number;
+  ratio: number;
+  level: ContrastLevel;
+}
+
+export interface ThaiTrackingIssue {
+  id: string;
+  tag: string;
+  letterSpacing: string;
+}
+
+export interface TouchTargetIssue {
+  id: string;
+  tag: string;
+  width: number;
+  height: number;
+}
+
+export interface AuditSnapshot {
+  viewportWidth: number;
+  scrollWidth: number;
+  domNodes: number;
+  imageCount: number;
+  missingAltCount: number;
+  hasReducedMotionRule: boolean;
+  transitionAllCount: number;
+  overshootCount: number;
+  scrollRevealCount: number;
+  maxNestedCardDepth: number;
+  maxNestedBlurDepth: number;
+  slopGradientCount: number;
+  neonHaloCount: number;
+  nonCompositedAnimCount: number;
+  thaiTrackingIssues: ThaiTrackingIssue[];
+  smallTouchTargets: TouchTargetIssue[];
+  contrastIssues: ContrastIssue[];
+}
+
+export interface AuditFinding {
+  rule: string;
+  severity: 'error' | 'warn';
+  message: string;
+  metric: string;
+  fixHint: string;
+  targetId?: string;
+  tag?: string;
+}
+
+export interface AuditReport {
+  score: number;
+  errorCount: number;
+  warnCount: number;
+  domNodes: number;
+  overflowPx: number;
+  findings: AuditFinding[];
 }
 
 export interface DomTreeNode {
@@ -102,6 +213,11 @@ export type BridgeHostToFrame =
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:preview-style'; id: string; styles: Record<string, string> }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:clear-preview'; id?: string }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:request-tree' }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:preview-motion'; css: string; targetId?: string; key?: string }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:clear-motion-preview' }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:waapi-control'; action: WaapiAction; rate?: number; progress?: number }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:state-pin'; config: StatePinConfig }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:request-audit' }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:ping' };
 
 /** iframe -> Host typed PostMessage protocol */
@@ -112,7 +228,9 @@ export type BridgeFrameToHost =
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:select'; node: SelectedNodeInfo | null }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:insert-target'; node: SelectedNodeInfo }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:rect-update'; id: string; rect: DOMRectLike }
-  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:inline-commit'; id: string; text: string };
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:inline-commit'; id: string; text: string }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:waapi-state'; state: WaapiState }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:audit-data'; snapshot: AuditSnapshot };
 
 export function detectFileKind(filePath: string): SourceFileKind {
   const lower = filePath.toLowerCase();

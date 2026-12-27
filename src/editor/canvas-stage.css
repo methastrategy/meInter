@@ -798,6 +798,368 @@
   color: var(--accent-lime);
 }
 
+/* ===== Milestone 2 (v2.1.0): Split Stage, State Pinning, Motion Studio & Audit HUD ===== */
+
+.mi-viewport-bar {
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
+  gap: 5px;
+  padding: 4px 8px;
+}
+
+.mi-vp-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.mi-vp-tool-btn {
+  appearance: none;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.mi-vp-tool-btn:hover {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
+}
+
+.mi-vp-tool-btn.is-active {
+  color: var(--accent-lime);
+  background: var(--accent-lime-soft);
+  border-color: var(--accent-lime-border);
+}
+
+.mi-audit-badge {
+  appearance: none;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-input);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.mi-audit-badge:hover {
+  color: var(--ink-primary);
+  border-color: var(--ink-muted);
+}
+
+.mi-audit-badge.is-ok {
+  color: var(--accent-lime);
+  background: var(--accent-lime-soft);
+  border-color: var(--accent-lime-border);
+}
+
+.mi-audit-badge.is-warn {
+  color: #facc15;
+  background: rgba(234, 179, 8, 0.12);
+  border-color: rgba(234, 179, 8, 0.45);
+}
+
+.mi-audit-badge.is-error {
+  color: #fb7185;
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+.mi-canvas-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
+.mi-canvas-row.is-split {
+  align-items: flex-start;
+}
+
+.mi-split-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mi-split-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+/* Motion Studio */
+.mi-zero-js-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-lime-border);
+  background: var(--accent-lime-soft);
+  color: var(--accent-lime);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.mi-spring-preview {
+  width: 100%;
+  height: 76px;
+  display: block;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+}
+
+.mi-range-row {
+  display: grid;
+  grid-template-columns: 64px 1fr 38px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.mi-range-row input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent-lime);
+}
+
+.mi-range-val {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mi-playhead-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.mi-playhead-row .mi-btn {
+  flex: 1;
+}
+
+.mi-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+  margin-top: 6px;
+  cursor: pointer;
+}
+
+.mi-check-row input {
+  accent-color: var(--accent-lime);
+}
+
+.mi-motion-note {
+  margin: 6px 0 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+/* Live Audit HUD */
+.mi-audit-summary {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.mi-audit-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 4px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+}
+
+.mi-audit-stat strong {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
+}
+
+.mi-audit-stat.is-ok strong { color: var(--accent-lime); }
+.mi-audit-stat.is-warn strong { color: #facc15; }
+.mi-audit-stat.is-error strong { color: #fb7185; }
+
+.mi-audit-stat span {
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mi-contrast-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+}
+
+.mi-contrast-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mi-contrast-chip {
+  width: 30px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mi-contrast-ratio {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
+}
+
+.mi-level-badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.mi-level-badge.is-aaa,
+.mi-level-badge.is-aa {
+  color: var(--ink-on-accent);
+  background: var(--accent-lime);
+}
+
+.mi-level-badge.is-aa-large {
+  color: #0b0c0e;
+  background: #facc15;
+}
+
+.mi-level-badge.is-fail {
+  color: #ffffff;
+  background: #e11d48;
+}
+
+.mi-finding-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mi-finding-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border: 1px solid rgba(234, 179, 8, 0.32);
+  border-radius: var(--radius-sm);
+  background: rgba(234, 179, 8, 0.05);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: default;
+}
+
+.mi-finding-item.is-error {
+  border-color: rgba(244, 63, 94, 0.42);
+  background: rgba(244, 63, 94, 0.06);
+}
+
+.mi-finding-item.is-clickable {
+  cursor: pointer;
+}
+
+.mi-finding-item.is-clickable:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.mi-finding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mi-finding-rule {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.mi-finding-metric {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent-lime);
+  font-variant-numeric: tabular-nums;
+}
+
+.mi-finding-msg {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.mi-finding-fix {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--ink-secondary);
+}
+
+/* Keep inspector tabs crisp when 4 tabs share 284px dock */
+.mi-ed-tab {
+  font-size: 10.5px;
+  padding: 5px 4px;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mi-vp-tool-btn,
+  .mi-audit-badge {
+    transition: none;
+  }
+}
+
 .mi-file-actions {
   display: flex;
   align-items: center;

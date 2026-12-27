@@ -50,11 +50,16 @@ describe('instrumentation', () => {
     expect(htmlDoc).not.toContain('.p-4{padding:16px}');
   });
 
-  it('emits syntactically valid frame bridge script with rAF hover throttling and deduplication', () => {
+  it('emits syntactically valid frame bridge script with rAF hover, WAAPI, state pin, and audit hooks', () => {
     const script = getFrameBridgeScript('nonce-raf', 'http://127.0.0.1:5184');
     expect(() => new Function(script)).not.toThrow();
     expect(script).toContain('requestAnimationFrame(flushHover)');
     expect(script).toContain('nextId === lastHoverId && altKey === lastAltKey');
     expect(script).toContain('cancelPendingHover()');
+    expect(script).toContain('mi:preview-motion');
+    expect(script).toContain('mi:waapi-control');
+    expect(script).toContain('mi:state-pin');
+    expect(script).toContain('mi:request-audit');
+    expect(script).toContain('document.getAnimations');
   });
 });

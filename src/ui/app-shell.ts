@@ -5,6 +5,14 @@
  */
 
 import { buildAiContext, formatAiContextMarkdown } from '../code-engine/ai-context.js';
+import { auditSnapshot } from '../code-engine/craft-auditor.js';
+import {
+  applyMotionToHtml,
+  compileMotion,
+  removeMotionFromHtml,
+  sanitizeCssIdent,
+  type MotionSpec,
+} from '../code-engine/motion-compiler.js';
 import {
   createUnifiedDiff,
   deleteHtmlNode,
@@ -132,6 +140,18 @@ export class MeInterApp {
       onInlineCommit: (id, text) => {
         void this.#applyTextEdit(id, text);
       },
+      onWaapiState: (state) => {
+        this.#inspector.setWaapiState(state);
+      },
+      onAuditData: (snapshot) => {
+        const report = auditSnapshot(snapshot);
+        this.#stage.setAuditSummary(report);
+        this.#inspector.setAuditReport(report);
+      },
+      onOpenAuditTab: () => {
+        this.#inspector.setTab('audit');
+        this.#stage.requestAudit();
+      },
     });
 
     this.#codeDrawer = new CodeDrawer({
@@ -198,6 +218,24 @@ export class MeInterApp {
         if (this.#selectedNode) this.#stage.previewStyle(this.#selectedNode.id, styles);
       },
       onClearPreview: () => this.#stage.clearPreview(),
+      onPreviewMotion: (spec) => this.#previewMotion(spec),
+      onClearMotionPreview: () => this.#stage.clearMotionPreview(),
+      onApplyMotion: (spec) => void this.#applyMotion(spec),
+      onRemoveMotion: () => void this.#removeMotion(),
+      onCopyMotionCss: (spec) => {
+        const css = compileMotion(spec).css;
+        void navigator.clipboard
+          ?.writeText(css)
+          .then(() => showToast('Copied pure CSS motion (0 kB JS)', 'success'))
+          .catch(() => showToast('Clipboard unavailable', 'error'));
+      },
+      onWaapiControl: (action, opts) => this.#stage.controlWaapi(action, opts),
+      onRequestAudit: () => this.#stage.requestAudit(),
+      onSelectAuditTarget: (id) => {
+        this.#stage.selectById(id);
+        this.#stage.setMode('select');
+        this.#header.setActiveTool('select');
+      },
     });
 
     const fileMenu: MenuEntry[] = [
@@ -837,20 +875,57 @@ export class MeInterApp {
     showToast(`Deleted <${tag}>`, 'info');
   }
 
-  #syncSelectedNodeFromSource(file: string, source: string): void {
+  #syncSelectedNodeFromSource(file: string, source: string, prevSource?: string): void {
     if (!this.#selectedNode || this.#selectedNode.loc.file !== file) return;
     if (detectFileKind(file) !== 'html') return;
-    const match = scanHtmlOpenTags(source).find(
-      (t) => t.line === this.#selectedNode?.loc.line && t.col === this.#selectedNode?.loc.col,
-    );
-    if (!match) return;
+    const tags = scanHtmlOpenTags(source);
+    let targetLine = this.#selectedNode.loc.line;
+    let targetCol = this.#selectedNode.loc.col;
+    let match = tags.find((t) => t.line === targetLine && t.col === targetCol && t.tag === this.#selectedNode?.tag);
+
+    // Track line shifts caused by adding/removing <style data-meinter-motion> in <head>
+    if (!match && prevSource !== undefined) {
+      const prevHeadEnd = prevSource.search(/<\/head>/i);
+      const nextHeadEnd = source.search(/<\/head>/i);
+      if (prevHeadEnd >= 0 && nextHeadEnd >= 0) {
+        const prevHeadLines = prevSource.slice(0, prevHeadEnd).split('\n').length;
+        const nextHeadLines = source.slice(0, nextHeadEnd).split('\n').length;
+        const shiftedLine = targetLine + (nextHeadLines - prevHeadLines);
+        match = tags.find((t) => t.line === shiftedLine && t.col === targetCol && t.tag === this.#selectedNode?.tag);
+      }
+    }
+    if (!match && this.#selectedNode.motionKey) {
+      const keyAttr = `data-mi-fx="${this.#selectedNode.motionKey}"`;
+      match = tags.find((t) => source.slice(t.openStart, t.openEnd).includes(keyAttr));
+    }
+    if (!match) {
+      this.#selectedNode = null;
+      this.#stage.clearSelection();
+      this.#treePanel.setSelectedId(null);
+      this.#inspector.setNode(null);
+      return;
+    }
+
+    const tagText = source.slice(match.openStart, match.openEnd);
+    const fxMatch = /\bdata-mi-fx\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tagText);
+    const nextMotionKey = fxMatch ? (fxMatch[1] ?? fxMatch[2] ?? undefined) : undefined;
     const nextClass = match.classAttr?.value ?? '';
     let nextText = this.#selectedNode.text;
     if (!match.selfClosing && match.closeStart !== undefined) {
       const inner = source.slice(match.openEnd, match.closeStart);
       if (!inner.includes('<')) nextText = inner.trim();
     }
-    this.#selectedNode = { ...this.#selectedNode, className: nextClass, text: nextText };
+    const nextId = `${file}:${match.line}:${match.col}`;
+    this.#selectedNode = {
+      ...this.#selectedNode,
+      id: nextId,
+      loc: { ...this.#selectedNode.loc, line: match.line, col: match.col },
+      className: nextClass,
+      text: nextText,
+      motionKey: nextMotionKey,
+    };
+    this.#stage.remapSelectedId(nextId);
+    this.#treePanel.setSelectedId(nextId);
     this.#inspector.setNode(this.#selectedNode);
   }
 
@@ -860,7 +935,7 @@ export class MeInterApp {
     this.#history.push({ label, file, before, after });
     this.#latestDiff = diff;
     this.#dirty = true;
-    this.#syncSelectedNodeFromSource(file, after);
+    this.#syncSelectedNodeFromSource(file, after, before);
     this.#inspector.setDiff(diff);
     this.#header.setTitle(this.#client.getSnapshot().name, true);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
@@ -878,7 +953,7 @@ export class MeInterApp {
     await this.#client.writeFile(entry.file, entry.before, entry.after);
     this.#dirty = this.#history.canUndo;
     this.#latestDiff = this.#history.canUndo ? createUnifiedDiff(entry.file, entry.after, entry.before) : '';
-    this.#syncSelectedNodeFromSource(entry.file, entry.before);
+    this.#syncSelectedNodeFromSource(entry.file, entry.before, entry.after);
     this.#inspector.setDiff(this.#latestDiff);
     this.#header.setTitle(this.#client.getSnapshot().name, this.#dirty);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
@@ -897,7 +972,7 @@ export class MeInterApp {
     await this.#client.writeFile(entry.file, entry.after, entry.before);
     this.#dirty = true;
     this.#latestDiff = createUnifiedDiff(entry.file, entry.before, entry.after);
-    this.#syncSelectedNodeFromSource(entry.file, entry.after);
+    this.#syncSelectedNodeFromSource(entry.file, entry.after, entry.before);
     this.#inspector.setDiff(this.#latestDiff);
     this.#header.setTitle(this.#client.getSnapshot().name, true);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
@@ -907,6 +982,82 @@ export class MeInterApp {
     void this.#syncCodeDrawer();
     this.#updateStatus();
     showToast(`Redid: ${entry.label}`, 'info');
+  }
+
+  #previewMotion(spec: MotionSpec): void {
+    if (!this.#selectedNode) return;
+    const key = sanitizeCssIdent(spec.key) || 'fx-node';
+    const compiled = compileMotion(spec, { selector: `[data-mi-fx-preview="${key}"]` });
+    this.#stage.previewMotion(compiled.css, this.#selectedNode.id, key);
+  }
+
+  async #applyMotion(spec: MotionSpec): Promise<void> {
+    if (!this.#client || !this.#selectedNode) {
+      showToast('Select an element first', 'info');
+      return;
+    }
+    const { loc, tag } = this.#selectedNode;
+    const kind = detectFileKind(loc.file);
+    if (kind !== 'html') {
+      const css = compileMotion(spec).css;
+      try {
+        await navigator.clipboard.writeText(css);
+        showToast('Copied pure CSS motion (paste into stylesheet for JSX/TSX)', 'success');
+      } catch {
+        showToast('HTML files patch directly; copy CSS from Motion tab for React', 'info');
+      }
+      return;
+    }
+    const source = await this.#client.readFile(loc.file);
+    const result = applyMotionToHtml(source, loc.file, loc.line, loc.col, spec);
+    if (!result.changed) {
+      showToast(
+        result.skippedReason === 'root-element'
+          ? `Cannot attach motion to <${tag}>`
+          : result.skippedReason === 'not-found'
+            ? 'Element line shifted — re-select element to apply'
+            : 'Motion CSS already up to date',
+        'info',
+      );
+      return;
+    }
+    // Re-locate target tag after <style data-meinter-motion> shifts line numbers in <head>
+    const key = compileMotion(spec).key;
+    const nextMatch = scanHtmlOpenTags(result.after).find((t) =>
+      result.after.slice(t.openStart, t.openEnd).includes(`data-mi-fx="${key}"`),
+    );
+    if (nextMatch) {
+      const nextId = `${loc.file}:${nextMatch.line}:${nextMatch.col}`;
+      this.#selectedNode = {
+        ...this.#selectedNode,
+        loc: { ...loc, line: nextMatch.line, col: nextMatch.col },
+        id: nextId,
+        motionKey: key,
+      };
+      this.#stage.remapSelectedId(nextId);
+    }
+    this.#stage.clearMotionPreview();
+    await this.#commitPatch(loc.file, source, result.after, result.diff, `Apply motion (${spec.effect})`);
+    showToast(`Applied pure-CSS motion to <${tag}> (0 kB JS)`, 'success');
+  }
+
+  async #removeMotion(): Promise<void> {
+    if (!this.#client || !this.#selectedNode) return;
+    const { loc, tag } = this.#selectedNode;
+    if (detectFileKind(loc.file) !== 'html') return;
+    const source = await this.#client.readFile(loc.file);
+    const result = removeMotionFromHtml(source, loc.file, loc.line, loc.col);
+    if (!result.changed) {
+      showToast('No motion attached to remove', 'info');
+      return;
+    }
+    this.#selectedNode = null;
+    this.#stage.clearSelection();
+    this.#treePanel.setSelectedId(null);
+    this.#inspector.setNode(null);
+    this.#stage.clearMotionPreview();
+    await this.#commitPatch(loc.file, source, result.after, result.diff, `Remove motion <${tag}>`);
+    showToast(`Removed motion from <${tag}>`, 'info');
   }
 
   async #copyAiContext(): Promise<void> {
@@ -970,6 +1121,12 @@ export class MeInterApp {
       { id: 'dup', label: 'Duplicate Selected Element', group: 'Edit', shortcut: 'Ctrl+D', run: () => void this.#duplicateSelected() },
       { id: 'del', label: 'Delete Selected Element', group: 'Edit', shortcut: 'Del', run: () => void this.#deleteSelected() },
       { id: 'drawer', label: 'Toggle Code & Diff Drawer', group: 'View', shortcut: 'Ctrl+`', run: () => this.#codeDrawer.toggle() },
+      { id: 'motion-tab', label: 'Open Motion & Effects Studio', group: 'Motion', run: () => { this.navigate('editor'); this.#inspector.setTab('motion'); } },
+      { id: 'audit-tab', label: 'Open Live Audit HUD', group: 'Audit', run: () => { this.navigate('editor'); this.#inspector.setTab('audit'); this.#stage.requestAudit(); } },
+      { id: 'split-vp', label: 'Toggle Split Canvas (Mobile + Desktop)', group: 'Viewport', run: () => this.#stage.setSplitMode(!this.#stage.splitMode) },
+      { id: 'pin-rm', label: 'Toggle Reduced Motion Preview', group: 'Audit', run: () => this.#stage.setStatePin({ reducedMotion: !this.#stage.statePin.reducedMotion }) },
+      { id: 'pin-zoom', label: 'Toggle 200% Text Zoom Preview', group: 'Audit', run: () => this.#stage.setStatePin({ textZoom: this.#stage.statePin.textZoom === 200 ? 100 : 200 }) },
+      { id: 'waapi-slow', label: 'Replay Animations (0.25x Slow-Mo)', group: 'Motion', run: () => { this.#stage.controlWaapi('rate', { rate: 0.25 }); this.#stage.controlWaapi('replay'); } },
       { id: 'ai', label: 'Copy AI Context', group: 'AI Bridge', shortcut: 'Ctrl+Shift+C', run: () => void this.#copyAiContext() },
       { id: 'dl', label: 'Download Active File', group: 'Export', shortcut: 'Ctrl+S', run: () => void this.#downloadActiveFile() },
       { id: 'zip', label: 'Export Project ZIP', group: 'Export', run: () => void this.#exportZip() },
