@@ -214,7 +214,7 @@ fn spawn_daemon_command(script_path: &Path, root_dir: &Path, token: &str) -> Com
     .env("MEINTER_DAEMON_TOKEN", token)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    .stderr(Stdio::null());
 
   #[cfg(windows)]
   {
@@ -234,6 +234,7 @@ fn start_embedded_daemon(
   target_url: Option<String>,
 ) -> Result<EmbeddedDaemonInfo, String> {
   let canonical_root = validate_root_dir(&root_dir)?;
+  // Validated here upfront; the frontend forwards `targetUrl` to POST /api/workspace/open.
   if let Some(url) = target_url.as_deref() {
     let _ = validate_loopback_url(url)?;
   }

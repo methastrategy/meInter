@@ -52,6 +52,9 @@ describe('ai-assistant memory key & endpoint SSRF guard', () => {
     expect(validateAiEndpoint('http://10.0.0.1/internal').ok).toBe(false);
     expect(validateAiEndpoint('http://169.254.169.254/latest/meta-data/').ok).toBe(false);
     expect(validateAiEndpoint('https://169.254.169.254/latest/meta-data/').ok).toBe(false);
+    expect(validateAiEndpoint('https://[::ffff:169.254.169.254]/latest/meta-data/').ok).toBe(false);
+    expect(validateAiEndpoint('https://[::ffff:127.0.0.1]/v1').ok).toBe(false);
+    expect(validateAiEndpoint('https://[::ffff:a9fe:a9fe]/latest/meta-data/').ok).toBe(false);
     expect(validateAiEndpoint('file:///etc/passwd').ok).toBe(false);
     expect(validateAiEndpoint('javascript:alert(1)').ok).toBe(false);
     expect(validateAiEndpoint('https://user:pass@api.example.com/v1').ok).toBe(false);

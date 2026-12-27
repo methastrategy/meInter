@@ -172,6 +172,10 @@ function isBlockedPrivateOrMetadataHost(hostname: string): boolean {
   if (/^(fe80|fc|fd)/i.test(host) && host.includes(':')) {
     return true;
   }
+  // Block IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254 or ::ffff:a9fe:a9fe)
+  if (/^::ffff:/i.test(host) || /^0:0:0:0:0:ffff:/i.test(host)) {
+    return true;
+  }
   return false;
 }
 

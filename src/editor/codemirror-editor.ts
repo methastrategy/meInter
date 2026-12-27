@@ -55,33 +55,64 @@ export function checkBasicSyntax(source: string, filePath: string): SyntaxCheckR
     }
   }
   if (lower.endsWith('.html') || lower.endsWith('.htm')) {
-    const ltCount = (source.match(/</g) ?? []).length;
-    const gtCount = (source.match(/>/g) ?? []).length;
-    if (ltCount !== gtCount) {
-      return { ok: false, error: 'Unclosed angle bracket (< or >) in HTML' };
-    }
     const voidTags = new Set([
       'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
     ]);
     const cleaned = source
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+
+    // Strip quoted attribute values before counting raw < / > so `title="a < b"` never triggers false positives.
     const stack: string[] = [];
-    const tagRe = /<(\/)?([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?(\/?)>/g;
-    let m: RegExpExecArray | null;
-    while ((m = tagRe.exec(cleaned))) {
-      const isClose = Boolean(m[1]);
-      const tag = m[2].toLowerCase();
-      const selfClose = Boolean(m[3]) || voidTags.has(tag);
-      if (selfClose) continue;
-      if (!isClose) {
-        stack.push(tag);
-      } else {
-        const top = stack.pop();
-        if (top !== tag) {
-          return { ok: false, error: `Mismatched closing tag </${tag}>` };
+    let i = 0;
+    while (i < cleaned.length) {
+      const ch = cleaned[i];
+      if (ch === '<') {
+        if (cleaned[i + 1] === '!' || cleaned[i + 1] === '?') {
+          const endDecl = cleaned.indexOf('>', i + 2);
+          if (endDecl === -1) return { ok: false, error: 'Unclosed declaration in HTML' };
+          i = endDecl + 1;
+          continue;
         }
+        let j = i + 1;
+        let quote: string | null = null;
+        while (j < cleaned.length) {
+          const c = cleaned[j];
+          if (quote) {
+            if (c === quote) quote = null;
+          } else if (c === '"' || c === "'") {
+            quote = c;
+          } else if (c === '>') {
+            break;
+          } else if (c === '<') {
+            return { ok: false, error: 'Unclosed tag (<) before next tag in HTML' };
+          }
+          j++;
+        }
+        if (j >= cleaned.length || cleaned[j] !== '>') {
+          return { ok: false, error: 'Unclosed angle bracket (< or >) in HTML' };
+        }
+        const inner = cleaned.slice(i + 1, j).trim();
+        const tagMatch = /^(\/)?([a-zA-Z][a-zA-Z0-9-]*)/.exec(inner);
+        if (tagMatch) {
+          const isClose = Boolean(tagMatch[1]);
+          const tag = tagMatch[2].toLowerCase();
+          const selfClose = inner.endsWith('/') || voidTags.has(tag);
+          if (!selfClose) {
+            if (!isClose) {
+              stack.push(tag);
+            } else {
+              const top = stack.pop();
+              if (top !== tag) {
+                return { ok: false, error: `Mismatched closing tag </${tag}>` };
+              }
+            }
+          }
+        }
+        i = j + 1;
+        continue;
       }
+      i++;
     }
     if (stack.length > 0) {
       return { ok: false, error: `Unclosed tag <${stack[stack.length - 1]}> in HTML` };
