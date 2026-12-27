@@ -341,8 +341,8 @@ export class MeInterApp {
         this.#treePanel.setFiles(snap.files, this.#activeFile);
         this.#header.setModeBadge(snap.mode);
         this.#header.setTitle(snap.name, false);
-        this.#refreshPreview();
         this.navigate('editor');
+        this.#refreshPreview();
         showToast(`Attached ${snap.name}`, 'success');
       },
       onScaffoldDaemon: async ({ baseUrl, token, rootDir, templateId }) => {
@@ -358,8 +358,8 @@ export class MeInterApp {
         this.#treePanel.setFiles(snap.files, this.#activeFile);
         this.#header.setModeBadge('builder');
         this.#header.setTitle(snap.name, false);
-        this.#refreshPreview();
         this.navigate('editor');
+        this.#refreshPreview();
       },
     });
   }
@@ -381,8 +381,8 @@ export class MeInterApp {
     this.#inspector.setDiff('');
     recordRecentWorkspace({ id: `vfs:${templateId}`, name: snap.name, mode: 'builder', entryFile: snap.entryFile });
     this.#homeView.refresh();
-    this.#refreshPreview();
     this.navigate('editor');
+    this.#refreshPreview();
     showToast(`Opened ${snap.name}`, 'success');
   }
 

@@ -118,6 +118,8 @@ export class CanvasStage {
       this.#framePostTargetOrigin = '*';
       this.#iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
       this.#iframe.removeAttribute('src');
+      // Ensure iframe has a laid-out box before srcdoc initializes its subframe viewport.
+      void this.#iframe.getBoundingClientRect();
       this.#iframe.srcdoc = target.srcdoc;
     } else if (target.src !== undefined) {
       let isCrossOrigin = false;

@@ -434,6 +434,12 @@
 .mi-wire-swatch.is-chalk { background: var(--accent-chalk); }
 .mi-wire-swatch.is-lime { background: var(--accent-lime); }
 
+.mi-template-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .mi-template-card strong {
   font-size: 13px;
   font-weight: 600;
@@ -600,6 +606,21 @@
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--border-hairline);
+}
+
+.mi-modal-header .mi-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mi-modal-header .mi-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
 }
 
 .mi-modal-title {
