@@ -1,13 +1,13 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "meInter",
-  "version": "2.2.0",
+  "version": "2.4.0",
   "identifier": "com.mecraft.meinter",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5184",
     "beforeDevCommand": "npm run dev",
-    "beforeBuildCommand": "npm run build"
+    "beforeBuildCommand": "npm run build && npm run daemon:build"
   },
   "app": {
     "windows": [
@@ -36,6 +36,9 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
+    ],
+    "resources": [
+      "../dist/daemon-server.mjs"
     ],
     "windows": {
       "nsis": {
