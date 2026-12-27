@@ -13,9 +13,13 @@ export {
   patchJsxClasses,
   patchJsxText,
   insertJsxBlock,
+  deleteJsxNode,
+  duplicateJsxNode,
   patchHtmlClasses,
   patchHtmlText,
   insertHtmlBlock,
+  deleteHtmlNode,
+  duplicateHtmlNode,
   createUnifiedDiff,
 } from './code-engine/ast-patcher.js';
 export { buildAiContext, formatAiContextMarkdown } from './code-engine/ai-context.js';

@@ -12,6 +12,8 @@ export interface InspectorCallbacks {
   onReplaceClasses: (rawClasses: string) => void;
   onTextChange: (nextText: string) => void;
   onCopyAiContext: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
   onPreviewStyle: (styles: Record<string, string>) => void;
   onClearPreview: () => void;
 }
@@ -117,19 +119,57 @@ export class CodeInspectorPanel {
     const node = this.#node;
     const isReadonly = node.classMode === 'dynamic-readonly';
 
-    // Header badge
+    // Header badge + actions (safe DOM construction)
     const header = document.createElement('div');
     header.className = 'mi-insp-section';
-    header.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
-        <span class="mi-code-pill">&lt;${escapeHtml(node.tag)}&gt;</span>
-        <button type="button" class="mi-btn mi-btn-sm mi-btn-primary" data-action="ai">Copy AI Context</button>
-      </div>
-      <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--ink-muted);word-break:break-all;">
-        ${escapeHtml(node.loc.file)}:${node.loc.line}:${node.loc.col}
-      </div>
-    `;
-    header.querySelector('[data-action="ai"]')?.addEventListener('click', () => this.#callbacks.onCopyAiContext());
+
+    const topRow = document.createElement('div');
+    topRow.style.display = 'flex';
+    topRow.style.alignItems = 'center';
+    topRow.style.justifyContent = 'space-between';
+    topRow.style.gap = '6px';
+    topRow.style.marginBottom = '6px';
+
+    const pill = document.createElement('span');
+    pill.className = 'mi-code-pill';
+    pill.textContent = `<${node.tag}>`;
+
+    const aiBtn = document.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = 'mi-btn mi-btn-sm mi-btn-primary';
+    aiBtn.textContent = 'Copy AI Context';
+    aiBtn.addEventListener('click', () => this.#callbacks.onCopyAiContext());
+    topRow.append(pill, aiBtn);
+
+    const locLine = document.createElement('div');
+    locLine.style.fontFamily = 'var(--font-mono)';
+    locLine.style.fontSize = '10.5px';
+    locLine.style.color = 'var(--ink-muted)';
+    locLine.style.wordBreak = 'break-all';
+    locLine.textContent = `${node.loc.file}:${node.loc.line}:${node.loc.col}`;
+
+    const isProtectedHtmlRoot = node.tag === 'html' || node.tag === 'head' || node.tag === 'body';
+    const actionRow = document.createElement('div');
+    actionRow.className = 'mi-insp-actions';
+
+    const dupBtn = document.createElement('button');
+    dupBtn.type = 'button';
+    dupBtn.className = 'mi-btn mi-btn-sm';
+    dupBtn.textContent = 'Duplicate';
+    dupBtn.title = 'Duplicate element (Ctrl+D)';
+    dupBtn.disabled = isProtectedHtmlRoot;
+    dupBtn.addEventListener('click', () => this.#callbacks.onDuplicate());
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'mi-btn mi-btn-sm mi-btn-danger';
+    delBtn.textContent = 'Delete';
+    delBtn.title = 'Delete element (Del)';
+    delBtn.disabled = isProtectedHtmlRoot;
+    delBtn.addEventListener('click', () => this.#callbacks.onDelete());
+
+    actionRow.append(dupBtn, delBtn);
+    header.append(topRow, locLine, actionRow);
     this.#bodyEl.append(header);
 
     if (this.#tab === 'code') {

@@ -1,18 +1,18 @@
 /**
  * Modular 4-Zone Frameless Darkroom Orchestrator (`MeInterApp` v2 — Code-First Edition).
- * Zero legacy WASM/canvas imports — uses pure-TS `src/code-engine/` + isolated iframe `CanvasStage`
+ * Pure-TS `src/code-engine/` with lazy-loaded Babel AST patcher + isolated iframe `CanvasStage`
  * + `VfsWorkspaceClient` (static web safe) / `DaemonWorkspaceClient` (local repo Code-First).
  */
 
 import { buildAiContext, formatAiContextMarkdown } from '../code-engine/ai-context.js';
 import {
+  createUnifiedDiff,
+  deleteHtmlNode,
+  duplicateHtmlNode,
   insertHtmlBlock,
-  insertJsxBlock,
   patchHtmlClasses,
   patchHtmlText,
-  patchJsxClasses,
-  patchJsxText,
-} from '../code-engine/ast-patcher.js';
+} from '../code-engine/html-patcher.js';
 import { CommandHistory } from '../code-engine/history.js';
 import { getStarterTemplate, type BlockPaletteItem } from '../code-engine/templates.js';
 import {
@@ -25,6 +25,7 @@ import {
 } from '../code-engine/types.js';
 import { VirtualWorkspace } from '../code-engine/vfs.js';
 import { CanvasStage } from '../editor/canvas-stage.js';
+import { CodeDrawer } from '../editor/code-drawer.js';
 import { openConnectModal } from '../editor/connect-modal.js';
 import { CodeInspectorPanel } from '../editor/inspector-panel.js';
 import { TreePanel } from '../editor/tree-panel.js';
@@ -38,6 +39,7 @@ import { openCommandPalette, type PaletteCommand } from './command-palette.js';
 import {
   applyDesktopStageScale,
   createDesktopTaskbar,
+  isDesktopSimEnabled,
   isTauriEnv,
   type TaskbarHandle,
 } from './desktop-stage.js';
@@ -59,6 +61,15 @@ import {
   WindowChromeController,
 } from './window-chrome.js';
 
+let jsxPatcherPromise: Promise<typeof import('../code-engine/ast-patcher.js')> | null = null;
+
+function loadJsxPatcher() {
+  if (!jsxPatcherPromise) {
+    jsxPatcherPromise = import('../code-engine/ast-patcher.js');
+  }
+  return jsxPatcherPromise;
+}
+
 export class MeInterApp {
   readonly #container: HTMLElement;
   readonly #appEl = document.createElement('div');
@@ -67,6 +78,7 @@ export class MeInterApp {
   readonly #history = new CommandHistory(100);
   readonly #vfs = new VirtualWorkspace();
   readonly #stage: CanvasStage;
+  readonly #codeDrawer: CodeDrawer;
   readonly #treePanel: TreePanel;
   readonly #inspector: CodeInspectorPanel;
   readonly #homeView: HomeView;
@@ -74,6 +86,7 @@ export class MeInterApp {
   readonly #rail: ReturnType<typeof createActivityRail>;
   readonly #statusBar = createStatusBar();
   readonly #workbenchEl = document.createElement('div');
+  readonly #centerColumn = document.createElement('div');
   readonly #diffFullView = document.createElement('section');
   readonly #shortcutsView = createShortcutsView();
   readonly #leftDock = document.createElement('aside');
@@ -87,6 +100,8 @@ export class MeInterApp {
   #selectedNode: SelectedNodeInfo | null = null;
   #latestDiff = '';
   #dirty = false;
+  #previewSeq = 0;
+  #drawerSeq = 0;
   #taskbar: TaskbarHandle | null = null;
   #desktopViewport: HTMLElement | null = null;
   #desktopStage: HTMLElement | null = null;
@@ -104,6 +119,7 @@ export class MeInterApp {
         this.#selectedNode = node;
         this.#treePanel.setSelectedId(node?.id ?? null);
         this.#inspector.setNode(node);
+        void this.#syncCodeDrawer();
         this.#updateStatus();
       },
       onInsertTarget: (node) => {
@@ -111,6 +127,19 @@ export class MeInterApp {
       },
       onInlineCommit: (id, text) => {
         void this.#applyTextEdit(id, text);
+      },
+    });
+
+    this.#codeDrawer = new CodeDrawer({
+      onCopy: (text, label) => {
+        void navigator.clipboard
+          ?.writeText(text)
+          .then(() => showToast(`Copied ${label}`, 'success'))
+          .catch(() => showToast('Clipboard unavailable', 'error'));
+      },
+      onRevert: () => void this.#undo(),
+      onToggle: (open) => {
+        if (open) void this.#syncCodeDrawer();
       },
     });
 
@@ -128,6 +157,7 @@ export class MeInterApp {
       onOpenFile: (path) => {
         this.#activeFile = path;
         this.#treePanel.setFiles(this.#client?.getSnapshot().files ?? [], path);
+        void this.#syncCodeDrawer();
         this.#updateStatus();
       },
     });
@@ -139,6 +169,8 @@ export class MeInterApp {
         if (this.#selectedNode) void this.#applyTextEdit(this.#selectedNode.id, nextText);
       },
       onCopyAiContext: () => void this.#copyAiContext(),
+      onDuplicate: () => void this.#duplicateSelected(),
+      onDelete: () => void this.#deleteSelected(),
       onPreviewStyle: (styles) => {
         if (this.#selectedNode) this.#stage.previewStyle(this.#selectedNode.id, styles);
       },
@@ -159,6 +191,10 @@ export class MeInterApp {
       { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z', action: () => void this.#undo() },
       { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Shift+Z', action: () => void this.#redo() },
       { id: 'div-2', label: '', divider: true },
+      { id: 'duplicate', label: 'Duplicate Element', shortcut: 'Ctrl+D', action: () => void this.#duplicateSelected() },
+      { id: 'delete', label: 'Delete Element', shortcut: 'Del', action: () => void this.#deleteSelected() },
+      { id: 'drawer', label: 'Toggle Code & Diff Drawer', shortcut: 'Ctrl+`', action: () => this.#codeDrawer.toggle() },
+      { id: 'div-3', label: '', divider: true },
       { id: 'palette', label: 'Command Palette…', shortcut: 'Ctrl+K', action: () => this.openPalette() },
     ];
 
@@ -221,11 +257,18 @@ export class MeInterApp {
     this.#leftResizer.className = 'mi-resizer is-vertical';
     this.#rightResizer.className = 'mi-resizer is-vertical';
 
+    this.#centerColumn.className = 'mi-center-column';
+    this.#centerColumn.append(
+      this.#stage.element,
+      this.#codeDrawer.resizer,
+      this.#codeDrawer.element,
+    );
+
     this.#workbenchEl.className = 'mi-workbench';
     this.#workbenchEl.append(
       this.#leftDock,
       this.#leftResizer,
-      this.#stage.element,
+      this.#centerColumn,
       this.#rightResizer,
       this.#rightDock,
     );
@@ -274,6 +317,7 @@ export class MeInterApp {
     };
 
     if (isTauriEnv()) {
+      this.#header.setWindowControlsVisible(true);
       this.#container.append(this.#appEl);
       this.#windowChrome.bind({
         shell: this.#appEl,
@@ -285,6 +329,15 @@ export class MeInterApp {
       return;
     }
 
+    // Full-viewport 1:1 web mode by default; virtual 1920x1080 desktop monitor is opt-in via `?desktop-sim=1`.
+    if (!isDesktopSimEnabled()) {
+      this.#appEl.classList.add('is-full-viewport');
+      this.#header.setWindowControlsVisible(false);
+      this.#container.append(this.#appEl);
+      return;
+    }
+
+    this.#header.setWindowControlsVisible(true);
     const viewport = document.createElement('div');
     viewport.className = 'mi-desktop-viewport';
     const stage = document.createElement('div');
@@ -339,10 +392,16 @@ export class MeInterApp {
         this.#dirty = false;
         recordRecentWorkspace({ id: `repo:${snap.rootDir}`, name: snap.name, mode: snap.mode, entryFile: snap.entryFile });
         this.#treePanel.setFiles(snap.files, this.#activeFile);
+        this.#selectedNode = null;
+        this.#stage.clearSelection();
+        this.#treePanel.setSelectedId(null);
+        this.#inspector.setNode(null);
+        this.#inspector.setDiff('');
         this.#header.setModeBadge(snap.mode);
         this.#header.setTitle(snap.name, false);
         this.navigate('editor');
         this.#refreshPreview();
+        void this.#syncCodeDrawer();
         showToast(`Attached ${snap.name}`, 'success');
       },
       onScaffoldDaemon: async ({ baseUrl, token, rootDir, templateId }) => {
@@ -356,10 +415,18 @@ export class MeInterApp {
         this.#activeFile = snap.entryFile;
         this.#history.clear();
         this.#treePanel.setFiles(snap.files, this.#activeFile);
+        this.#selectedNode = null;
+        this.#stage.clearSelection();
+        this.#treePanel.setSelectedId(null);
+        this.#inspector.setNode(null);
+        this.#inspector.setDiff('');
+        this.#latestDiff = '';
+        this.#dirty = false;
         this.#header.setModeBadge('builder');
         this.#header.setTitle(snap.name, false);
         this.navigate('editor');
         this.#refreshPreview();
+        void this.#syncCodeDrawer();
       },
     });
   }
@@ -377,12 +444,15 @@ export class MeInterApp {
     this.#header.setModeBadge('builder');
     this.#header.setTitle(snap.name, false);
     this.#treePanel.setFiles(snap.files, this.#activeFile);
+    this.#stage.clearSelection();
+    this.#treePanel.setSelectedId(null);
     this.#inspector.setNode(null);
     this.#inspector.setDiff('');
     recordRecentWorkspace({ id: `vfs:${templateId}`, name: snap.name, mode: 'builder', entryFile: snap.entryFile });
     this.#homeView.refresh();
     this.navigate('editor');
     this.#refreshPreview();
+    void this.#syncCodeDrawer();
     showToast(`Opened ${snap.name}`, 'success');
   }
 
@@ -398,6 +468,7 @@ export class MeInterApp {
     if (route === 'diff') this.#renderFullDiffView();
     if (route === 'editor' && this.#client) {
       this.#treePanel.setFiles(this.#client.getSnapshot().files, this.#activeFile);
+      this.#stage.applyViewport();
     }
     this.#updateStatus();
   }
@@ -421,10 +492,48 @@ export class MeInterApp {
     this.#updateStatus();
   }
 
-  #refreshPreview(): void {
+  #refreshPreview(preserveSelection = false): void {
     if (!this.#client) return;
-    const preview = this.#client.getPreviewContent(this.#stage.nonce);
-    this.#stage.loadPreview(preview);
+    const seq = ++this.#previewSeq;
+    const client = this.#client;
+    const nonce = this.#stage.nonce;
+    const entryKind = detectFileKind(client.getSnapshot().entryFile);
+    if (client.backend === 'daemon' || entryKind === 'html') {
+      this.#stage.loadPreview(client.getPreviewContent(nonce), { preserveSelection });
+      return;
+    }
+    void client.getPreviewContentAsync(nonce).then((preview) => {
+      if (seq !== this.#previewSeq || this.#client !== client) return;
+      this.#stage.loadPreview(preview, { preserveSelection });
+    }).catch((err) => {
+      showToast(err instanceof Error ? err.message : 'Failed to build preview', 'error');
+    });
+  }
+
+  async #syncCodeDrawer(): Promise<void> {
+    const file = this.#selectedNode?.loc.file ?? this.#activeFile;
+    this.#codeDrawer.setState({
+      file: this.#client ? file : '',
+      diff: this.#latestDiff,
+      selectedLine: this.#selectedNode?.loc.line ?? null,
+      selectedCol: this.#selectedNode?.loc.col ?? null,
+      canUndo: this.#history.canUndo,
+      error: null,
+    });
+    if (!this.#client || !this.#codeDrawer.isOpen) return;
+    const seq = ++this.#drawerSeq;
+    try {
+      const content = await this.#client.readFile(file);
+      if (seq !== this.#drawerSeq) return;
+      this.#codeDrawer.setState({ source: content, loading: false, error: null });
+    } catch (err) {
+      if (seq !== this.#drawerSeq) return;
+      this.#codeDrawer.setState({
+        source: null,
+        loading: false,
+        error: err instanceof Error ? err.message : `Failed to load ${file}`,
+      });
+    }
   }
 
   async #applyClassPatch(add: string[], remove: (string | RegExp)[], label: string): Promise<void> {
@@ -436,7 +545,7 @@ export class MeInterApp {
       kind === 'html'
         ? patchHtmlClasses(source, loc.file, loc.line, loc.col, add, remove)
         : kind === 'tsx' || kind === 'jsx'
-          ? patchJsxClasses(source, loc.file, loc.line, loc.col, add, remove)
+          ? (await loadJsxPatcher()).patchJsxClasses(source, loc.file, loc.line, loc.col, add, remove)
           : null;
 
     if (!result || !result.changed) {
@@ -464,7 +573,7 @@ export class MeInterApp {
       kind === 'html'
         ? patchHtmlText(source, loc.file, loc.line, loc.col, nextText)
         : kind === 'tsx' || kind === 'jsx'
-          ? patchJsxText(source, loc.file, loc.line, loc.col, nextText)
+          ? (await loadJsxPatcher()).patchJsxText(source, loc.file, loc.line, loc.col, nextText)
           : null;
 
     if (!result || !result.changed) return;
@@ -481,7 +590,7 @@ export class MeInterApp {
       kind === 'html'
         ? insertHtmlBlock(source, loc.file, loc.line, loc.col, block.html)
         : kind === 'tsx' || kind === 'jsx'
-          ? insertJsxBlock(source, loc.file, loc.line, loc.col, block.jsx)
+          ? (await loadJsxPatcher()).insertJsxBlock(source, loc.file, loc.line, loc.col, block.jsx)
           : null;
 
     if (!result || !result.changed) {
@@ -491,6 +600,62 @@ export class MeInterApp {
     await this.#commitPatch(loc.file, source, result.after, result.diff, `Insert ${block.label}`);
     this.#setToolMode('select');
     showToast(`Inserted ${block.label}`, 'success');
+  }
+
+  async #duplicateSelected(): Promise<void> {
+    if (!this.#client || !this.#selectedNode) {
+      showToast('Select an element to duplicate', 'info');
+      return;
+    }
+    const { loc, tag } = this.#selectedNode;
+    const source = await this.#client.readFile(loc.file);
+    const kind = detectFileKind(loc.file);
+    const result =
+      kind === 'html'
+        ? duplicateHtmlNode(source, loc.file, loc.line, loc.col)
+        : kind === 'tsx' || kind === 'jsx'
+          ? (await loadJsxPatcher()).duplicateJsxNode(source, loc.file, loc.line, loc.col)
+          : null;
+    if (!result || !result.changed) {
+      if (result?.skippedReason === 'root-element') {
+        showToast(`Cannot duplicate root <${tag}>`, 'error');
+      } else {
+        showToast(`Could not duplicate <${tag}>`, 'error');
+      }
+      return;
+    }
+    await this.#commitPatch(loc.file, source, result.after, result.diff, `Duplicate <${tag}>`);
+    showToast(`Duplicated <${tag}>`, 'success');
+  }
+
+  async #deleteSelected(): Promise<void> {
+    if (!this.#client || !this.#selectedNode) {
+      showToast('Select an element to delete', 'info');
+      return;
+    }
+    const { loc, tag } = this.#selectedNode;
+    const source = await this.#client.readFile(loc.file);
+    const kind = detectFileKind(loc.file);
+    const result =
+      kind === 'html'
+        ? deleteHtmlNode(source, loc.file, loc.line, loc.col)
+        : kind === 'tsx' || kind === 'jsx'
+          ? (await loadJsxPatcher()).deleteJsxNode(source, loc.file, loc.line, loc.col)
+          : null;
+    if (!result || !result.changed) {
+      if (result?.skippedReason === 'root-element') {
+        showToast(`Cannot delete root <${tag}>`, 'error');
+      } else {
+        showToast(`Could not delete <${tag}>`, 'error');
+      }
+      return;
+    }
+    this.#selectedNode = null;
+    this.#stage.selectById(null);
+    this.#treePanel.setSelectedId(null);
+    this.#inspector.setNode(null);
+    await this.#commitPatch(loc.file, source, result.after, result.diff, `Delete <${tag}>`);
+    showToast(`Deleted <${tag}>`, 'info');
   }
 
   async #commitPatch(file: string, before: string, after: string, diff: string, label: string): Promise<void> {
@@ -503,8 +668,9 @@ export class MeInterApp {
     this.#header.setTitle(this.#client.getSnapshot().name, true);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
     if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
-      this.#refreshPreview();
+      this.#refreshPreview(this.#selectedNode !== null);
     }
+    void this.#syncCodeDrawer();
     this.#updateStatus();
   }
 
@@ -513,10 +679,16 @@ export class MeInterApp {
     const entry = this.#history.undo();
     if (!entry) return;
     await this.#client.writeFile(entry.file, entry.before, entry.after);
+    this.#dirty = this.#history.canUndo;
+    this.#latestDiff = this.#history.canUndo ? createUnifiedDiff(entry.file, entry.after, entry.before) : '';
+    this.#inspector.setDiff(this.#latestDiff);
+    this.#header.setTitle(this.#client.getSnapshot().name, this.#dirty);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
     if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
-      this.#refreshPreview();
+      this.#refreshPreview(this.#selectedNode !== null);
     }
+    void this.#syncCodeDrawer();
+    this.#updateStatus();
     showToast(`Undid: ${entry.label}`, 'info');
   }
 
@@ -525,10 +697,16 @@ export class MeInterApp {
     const entry = this.#history.redo();
     if (!entry) return;
     await this.#client.writeFile(entry.file, entry.after, entry.before);
+    this.#dirty = true;
+    this.#latestDiff = createUnifiedDiff(entry.file, entry.before, entry.after);
+    this.#inspector.setDiff(this.#latestDiff);
+    this.#header.setTitle(this.#client.getSnapshot().name, true);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
     if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
-      this.#refreshPreview();
+      this.#refreshPreview(this.#selectedNode !== null);
     }
+    void this.#syncCodeDrawer();
+    this.#updateStatus();
     showToast(`Redid: ${entry.label}`, 'info');
   }
 
@@ -590,6 +768,9 @@ export class MeInterApp {
       { id: 'mode-pre', label: 'Mode: Preview', group: 'Mode', shortcut: 'P', run: () => this.#setToolMode('preview') },
       { id: 'undo', label: 'Undo Last Patch', group: 'Edit', shortcut: 'Ctrl+Z', run: () => void this.#undo() },
       { id: 'redo', label: 'Redo Patch', group: 'Edit', shortcut: 'Ctrl+Shift+Z', run: () => void this.#redo() },
+      { id: 'dup', label: 'Duplicate Selected Element', group: 'Edit', shortcut: 'Ctrl+D', run: () => void this.#duplicateSelected() },
+      { id: 'del', label: 'Delete Selected Element', group: 'Edit', shortcut: 'Del', run: () => void this.#deleteSelected() },
+      { id: 'drawer', label: 'Toggle Code & Diff Drawer', group: 'View', shortcut: 'Ctrl+`', run: () => this.#codeDrawer.toggle() },
       { id: 'ai', label: 'Copy AI Context', group: 'AI Bridge', shortcut: 'Ctrl+Shift+C', run: () => void this.#copyAiContext() },
       { id: 'dl', label: 'Download Active File', group: 'Export', shortcut: 'Ctrl+S', run: () => void this.#downloadActiveFile() },
     ];
@@ -627,6 +808,11 @@ export class MeInterApp {
         this.toggleLayersDock();
         return;
       }
+      if (mod && e.key === '`') {
+        e.preventDefault();
+        this.#codeDrawer.toggle();
+        return;
+      }
       if (typing) return;
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
@@ -639,6 +825,16 @@ export class MeInterApp {
         return;
       }
       if (this.#route !== 'editor') return;
+      if (mod && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        void this.#duplicateSelected();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && this.#selectedNode) {
+        e.preventDefault();
+        void this.#deleteSelected();
+        return;
+      }
       const lower = e.key.toLowerCase();
       if (lower === 'v') this.#setToolMode('select');
       else if (lower === 'i') this.#setToolMode('insert');
@@ -683,6 +879,7 @@ export class MeInterApp {
 
   dispose(): void {
     this.#stage.dispose();
+    this.#codeDrawer.dispose();
     for (const fn of this.#cleanups) fn();
     this.#cleanups = [];
   }

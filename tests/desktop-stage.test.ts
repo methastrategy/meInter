@@ -4,6 +4,7 @@ import {
   DESKTOP_HEIGHT,
   DESKTOP_WIDTH,
   formatTaskbarClock,
+  isDesktopSimEnabled,
   TASKBAR_HEIGHT,
   WORK_HEIGHT,
 } from '../src/ui/desktop-stage.js';
@@ -34,5 +35,18 @@ describe('desktop-stage', () => {
     expect(clamp(-10, 0, 100)).toBe(0);
     expect(clamp(150, 0, 100)).toBe(100);
     expect(clamp(42, 0, 100)).toBe(42);
+  });
+
+  it('keeps virtual desktop simulation opt-in via ?desktop-sim=1 (off by default)', () => {
+    const origWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = { location: { search: '' } };
+    try {
+      expect(isDesktopSimEnabled()).toBe(false);
+      expect(isDesktopSimEnabled('?desktop-sim=0')).toBe(false);
+      expect(isDesktopSimEnabled('?foo=bar&desktop-sim=1')).toBe(true);
+    } finally {
+      if (origWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = origWindow;
+    }
   });
 });

@@ -35,15 +35,25 @@
   font-weight: 500;
 }
 
-.mi-viewport-frame {
+.mi-viewport-scaler {
   position: relative;
+  flex-shrink: 0;
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.mi-viewport-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
   flex-shrink: 0;
   background: #09090b;
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   overflow: hidden;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-  transform-origin: top center;
+  transform-origin: top left;
   transition: width 160ms var(--ease-out);
 }
 
@@ -53,6 +63,7 @@
   height: 100%;
   border: 0;
   background: #09090b;
+  color-scheme: dark;
 }
 
 .mi-gizmo-layer {
@@ -495,4 +506,185 @@
 .mi-tpl-card.is-active {
   border-color: var(--accent-lime-border);
   background: var(--bg-active);
+}
+
+/* Inspector element actions */
+.mi-insp-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mi-insp-actions .mi-btn {
+  flex: 1;
+}
+
+.mi-btn-danger:not(:disabled) {
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.mi-btn-danger:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.14);
+  border-color: #f43f5e;
+  color: #fecdd3;
+}
+
+/* Center Column + Collapsible Bottom Code & Diff Drawer */
+.mi-center-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mi-drawer-resizer {
+  height: 5px;
+  margin-block: -2px;
+  flex-shrink: 0;
+  cursor: row-resize;
+  position: relative;
+  z-index: 15;
+  touch-action: none;
+}
+
+.mi-drawer-resizer::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 1px;
+  background: transparent;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.mi-drawer-resizer:hover::after,
+.mi-drawer-resizer.is-dragging::after {
+  background: var(--accent-lime);
+}
+
+.mi-code-drawer {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.mi-drawer-bar {
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--bg-header);
+  border-bottom: 1px solid transparent;
+}
+
+.mi-code-drawer.is-open .mi-drawer-bar {
+  border-bottom-color: var(--border-hairline);
+}
+
+.mi-drawer-bar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mi-drawer-tab {
+  appearance: none;
+  padding: 4px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mi-drawer-tab:hover {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
+}
+
+.mi-drawer-tab.is-active {
+  color: var(--accent-lime);
+  background: var(--bg-raised);
+}
+
+.mi-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: #0d0e11;
+}
+
+.mi-empty-hint.is-error {
+  color: #fb7185;
+}
+
+.mi-code-view {
+  min-width: max-content;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  padding: 6px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.mi-code-line {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 12px 0 0;
+  border-left: 2px solid transparent;
+  white-space: pre;
+}
+
+.mi-code-line.is-selected {
+  background: rgba(163, 230, 53, 0.1);
+  border-left-color: var(--accent-lime);
+}
+
+.mi-code-line.is-diff-hdr {
+  color: var(--ink-muted);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.mi-code-line.is-diff-add {
+  color: #bef264;
+  background: rgba(163, 230, 53, 0.09);
+}
+
+.mi-code-line.is-diff-del {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.1);
+}
+
+.mi-code-ln {
+  width: 44px;
+  flex-shrink: 0;
+  padding-right: 10px;
+  text-align: right;
+  color: var(--ink-muted);
+  user-select: none;
+}
+
+.mi-code-text {
+  padding-left: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mi-drawer-resizer::after,
+  .mi-viewport-frame {
+    transition: none;
+  }
 }

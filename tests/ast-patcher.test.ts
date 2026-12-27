@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   createUnifiedDiff,
+  deleteHtmlNode,
+  deleteJsxNode,
+  duplicateHtmlNode,
+  duplicateJsxNode,
   insertHtmlBlock,
   insertJsxBlock,
   patchHtmlClasses,
@@ -75,5 +79,40 @@ export function Card() {
     expect(diff).toContain('--- a/a.html');
     expect(diff).toContain('-old');
     expect(diff).toContain('+new');
+  });
+
+  it('duplicates and deletes HTML elements cleanly while protecting html/head/body', () => {
+    const html = `<body>\n  <section>\n    <p>Keep</p>\n    <p>Target</p>\n  </section>\n</body>\n`;
+    const dup = duplicateHtmlNode(html, 'index.html', 4, 5);
+    expect(dup.changed).toBe(true);
+    expect(dup.after.match(/<p>Target<\/p>/g)).toHaveLength(2);
+
+    const del = deleteHtmlNode(html, 'index.html', 4, 5);
+    expect(del.changed).toBe(true);
+    expect(del.after).not.toContain('Target');
+    expect(del.after).toContain('<p>Keep</p>');
+
+    const protectBody = deleteHtmlNode(html, 'index.html', 1, 1);
+    expect(protectBody.changed).toBe(false);
+    expect(protectBody.skippedReason).toBe('root-element');
+  });
+
+  it('duplicates and deletes JSX elements cleanly while protecting return root', () => {
+    const dup = duplicateJsxNode(sampleTsx, 'src/Card.tsx', 5, 7);
+    expect(dup.changed).toBe(true);
+    expect(dup.after.match(/<h1 className="text-xl text-white">Hello<\/h1>/g)).toHaveLength(2);
+
+    const del = deleteJsxNode(sampleTsx, 'src/Card.tsx', 5, 7);
+    expect(del.changed).toBe(true);
+    expect(del.after).not.toContain('>Hello</h1>');
+    expect(del.after).toContain('<div className={cn("px-2", "py-2")}>Chip</div>');
+
+    const rootDel = deleteJsxNode(sampleTsx, 'src/Card.tsx', 4, 5);
+    expect(rootDel.changed).toBe(false);
+    expect(rootDel.skippedReason).toBe('root-element');
+
+    const rootDup = duplicateJsxNode(sampleTsx, 'src/Card.tsx', 4, 5);
+    expect(rootDup.changed).toBe(false);
+    expect(rootDup.skippedReason).toBe('root-element');
   });
 });

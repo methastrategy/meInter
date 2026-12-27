@@ -62,7 +62,7 @@ export interface PatchResult {
   after: string;
   diff: string;
   changed: boolean;
-  skippedReason?: 'not-found' | 'dynamic-expression' | 'unsupported-file' | 'no-op';
+  skippedReason?: 'not-found' | 'dynamic-expression' | 'unsupported-file' | 'no-op' | 'root-element';
 }
 
 export interface AiContextPayload {

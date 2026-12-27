@@ -4,7 +4,7 @@ import './styles/controls.css';
 import './styles/desktop-stage.css';
 import './editor/canvas-stage.css';
 
-import { createMeInterApp } from './index.js';
+import { MeInterApp } from './ui/app-shell.js';
 
 const appEl = document.getElementById('app') || document.body;
-createMeInterApp(appEl);
+new MeInterApp(appEl);

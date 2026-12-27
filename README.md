@@ -14,7 +14,7 @@
 </div>
 
 > [!NOTE]
-> **Code-First Edition (`v2.0.0`):** Active runtime entrypoint (`src/main.ts` / `src/ui/app-shell.ts`) runs the pure-TypeScript `src/code-engine/` AST patcher with an isolated iframe preview stage (`VfsWorkspaceClient` for zero-backend browser starters, or `DaemonWorkspaceClient` via `npm run daemon` for local repositories). Legacy `v1.1` Rust/WASM engine crates (`crates/meinter-*`, `src/wasm/`, `src/canvas/`, `src/studio/`) remain in the repository for reference and unit tests but are no longer loaded by the v2 app shell.
+> **Code-First Edition (`v2.0.0`):** Active runtime runs the pure-TypeScript `src/code-engine/` patcher with an isolated iframe preview stage (`VfsWorkspaceClient` for zero-backend browser starters, or `DaemonWorkspaceClient` via `npm run daemon` for local repositories). Legacy `v1.1` Rust/WASM crates and unused `@mecraft/*` workspace packages have been retired per `ADR-005` in [docs/meInter-architecture-blueprint.md](docs/meInter-architecture-blueprint.md). Web mode runs full-viewport (`100vw × 100vh`) by default; append `?desktop-sim=1` to opt into the virtual `1920×1080` desktop monitor preview for local testing.
 
 ---
 
@@ -61,14 +61,6 @@ npm run build
 
 > [!TIP]
 > When attaching a Vite dev server through the daemon reverse proxy (`http://127.0.0.1:5185/proxy/`), start Vite with `--base=/proxy/` so root-relative module URLs resolve cleanly through the authenticated proxy prefix.
-
-### Legacy v1.1 Rust / WASM Tests
-
-```powershell
-$env:CARGO_TARGET_DIR = 'C:\.cargo-target'
-cargo test -p meinter-core -p meinter-render
-cargo check --target wasm32-unknown-unknown -p meinter-wasm
-```
 
 ---
 

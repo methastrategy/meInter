@@ -1,4 +1,0 @@
-[workspace]
-resolver = "2"
-members = ["crates/meinter-core", "crates/meinter-render", "crates/meinter-wasm"]
-exclude = ["src-tauri"]

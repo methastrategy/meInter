@@ -39,6 +39,7 @@ export interface HeaderBarHandle {
   setTitle: (title: string, dirty: boolean) => void;
   setModeBadge: (mode: WorkspaceMode) => void;
   setMaximized: (maximized: boolean) => void;
+  setWindowControlsVisible: (visible: boolean) => void;
   setToolsVisible: (visible: boolean) => void;
   setActiveTool: (mode: EditorToolMode) => void;
   setActiveViewport: (preset: ViewportPresetId) => void;
@@ -186,6 +187,12 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
       maxBtn.innerHTML = maximized ? ICON_WIN_RESTORE : ICON_WIN_MAX;
       maxBtn.title = maximized ? 'Restore' : 'Maximize';
       maxBtn.setAttribute('aria-label', maxBtn.title);
+    },
+    setWindowControlsVisible(visible) {
+      winSep.hidden = !visible;
+      minBtn.hidden = !visible;
+      maxBtn.hidden = !visible;
+      closeBtn.hidden = !visible;
     },
     setToolsVisible(visible) {
       center.hidden = !visible;

@@ -31,6 +31,7 @@ export class CanvasStage {
   readonly element = document.createElement('section');
   readonly #viewportBar = document.createElement('div');
   readonly #vpLabel = document.createElement('strong');
+  readonly #frameScaler = document.createElement('div');
   readonly #frameWrap = document.createElement('div');
   readonly #iframe = document.createElement('iframe');
   readonly #gizmoLayer = document.createElement('div');
@@ -45,9 +46,12 @@ export class CanvasStage {
   #mode: EditorToolMode = 'select';
   #viewport: ViewportPresetId = 'desktop';
   #zoom = 1;
+  #autoFit = true;
   #selectedNode: SelectedNodeInfo | null = null;
   #expectedFrameOrigin = 'null';
   #framePostTargetOrigin = '*';
+  #resizeObserver: ResizeObserver | null = null;
+  #resizeRaf = 0;
   #messageListener: (e: MessageEvent) => void;
 
   constructor(callbacks: CanvasStageCallbacks) {
@@ -81,11 +85,25 @@ export class CanvasStage {
     this.#gizmoLayer.append(this.#hoverBox, this.#selectBox);
     this.#frameWrap.append(this.#iframe, this.#gizmoLayer);
 
+    this.#frameScaler.className = 'mi-viewport-scaler';
+    this.#frameScaler.append(this.#frameWrap);
+
     this.#banner.className = 'mi-gizmo-banner';
     this.#banner.hidden = true;
 
-    this.element.append(this.#viewportBar, this.#frameWrap, this.#banner);
+    this.element.append(this.#viewportBar, this.#frameScaler, this.#banner);
     this.applyViewport();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.#resizeObserver = new ResizeObserver(() => {
+        if (!this.#autoFit || this.#resizeRaf) return;
+        this.#resizeRaf = requestAnimationFrame(() => {
+          this.#resizeRaf = 0;
+          this.applyViewport();
+        });
+      });
+      this.#resizeObserver.observe(this.element);
+    }
 
     this.#messageListener = (event: MessageEvent) => this.#handleMessage(event);
     window.addEventListener('message', this.#messageListener);
@@ -111,8 +129,18 @@ export class CanvasStage {
     return this.#selectedNode;
   }
 
-  loadPreview(target: { srcdoc?: string; src?: string }): void {
+  clearSelection(): void {
+    this.#selectedNode = null;
     this.#hoverBox.hidden = true;
+    this.#selectBox.hidden = true;
+  }
+
+  loadPreview(target: { srcdoc?: string; src?: string }, opts: { preserveSelection?: boolean } = {}): void {
+    this.#hoverBox.hidden = true;
+    if (!opts.preserveSelection) {
+      this.#selectedNode = null;
+      this.#selectBox.hidden = true;
+    }
     if (target.srcdoc !== undefined) {
       this.#expectedFrameOrigin = 'null';
       this.#framePostTargetOrigin = '*';
@@ -162,26 +190,47 @@ export class CanvasStage {
 
   setViewport(preset: ViewportPresetId): void {
     this.#viewport = preset;
+    this.#autoFit = true;
     this.applyViewport();
   }
 
   setZoom(zoom: number): void {
-    this.#zoom = Math.max(0.5, Math.min(1.5, Math.round(zoom * 100) / 100));
+    this.#autoFit = false;
+    this.#zoom = Math.max(0.35, Math.min(1.5, Math.round(zoom * 100) / 100));
     this.applyViewport();
   }
 
   applyViewport(): void {
     const px = VIEWPORT_WIDTHS[this.#viewport];
     if (px === null) {
+      this.#zoom = 1;
+      this.#frameScaler.style.width = '100%';
+      this.#frameScaler.style.height = '100%';
       this.#frameWrap.style.width = '100%';
       this.#frameWrap.style.height = '100%';
       this.#frameWrap.style.minHeight = '540px';
-    } else {
-      this.#frameWrap.style.width = `${px}px`;
-      this.#frameWrap.style.height = '700px';
+      this.#frameWrap.style.transform = '';
+      this.#vpLabel.textContent = 'Full · 100%';
+      return;
     }
-    this.#frameWrap.style.transform = this.#zoom === 1 ? '' : `scale(${this.#zoom})`;
-    this.#vpLabel.textContent = `${px === null ? 'Full' : `${px}px`} · ${Math.round(this.#zoom * 100)}%`;
+
+    const baseHeight = 700;
+    let effectiveZoom = this.#zoom;
+    let isFit = false;
+    if (this.#autoFit) {
+      const avail = this.element.clientWidth > 80 ? this.element.clientWidth - 40 : px;
+      effectiveZoom = Math.max(0.35, Math.min(1, Math.floor((avail / px) * 100) / 100));
+      isFit = effectiveZoom < 0.99;
+      this.#zoom = effectiveZoom;
+    }
+
+    this.#frameWrap.style.width = `${px}px`;
+    this.#frameWrap.style.height = `${baseHeight}px`;
+    this.#frameWrap.style.minHeight = '';
+    this.#frameWrap.style.transform = effectiveZoom === 1 ? '' : `scale(${effectiveZoom})`;
+    this.#frameScaler.style.width = `${Math.round(px * effectiveZoom)}px`;
+    this.#frameScaler.style.height = `${Math.round(baseHeight * effectiveZoom)}px`;
+    this.#vpLabel.textContent = `${px}px · ${Math.round(effectiveZoom * 100)}%${isFit ? ' Fit' : ''}`;
   }
 
   selectById(id: string | null): void {
@@ -201,6 +250,12 @@ export class CanvasStage {
   }
 
   dispose(): void {
+    if (this.#resizeRaf) {
+      cancelAnimationFrame(this.#resizeRaf);
+      this.#resizeRaf = 0;
+    }
+    this.#resizeObserver?.disconnect();
+    this.#resizeObserver = null;
     window.removeEventListener('message', this.#messageListener);
   }
 

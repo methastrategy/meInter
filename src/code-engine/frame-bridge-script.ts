@@ -18,6 +18,32 @@ export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
   let editingEl = null;
   let editingOriginalText = '';
   let previewSavedStyles = new Map();
+  let lastHoverId = null;
+  let pendingHoverTarget = null;
+  let hoverRaf = 0;
+
+  function cancelPendingHover() {
+    if (hoverRaf) {
+      cancelAnimationFrame(hoverRaf);
+      hoverRaf = 0;
+    }
+    pendingHoverTarget = null;
+  }
+
+  function flushHover() {
+    hoverRaf = 0;
+    const target = pendingHoverTarget;
+    pendingHoverTarget = null;
+    if (mode === 'preview' || editingEl) return;
+    const nextId = target && target.isConnected ? target.getAttribute('data-meinter-id') : null;
+    if (nextId === lastHoverId) return;
+    lastHoverId = nextId;
+    if (!nextId || !target) {
+      post({ type: 'mi:hover', id: null });
+      return;
+    }
+    post({ type: 'mi:hover', id: nextId, tag: target.tagName.toLowerCase(), rect: rectOf(target) });
+  }
 
   function post(msg) {
     window.parent.postMessage({ channel: CHANNEL, nonce: NONCE, ...msg }, HOST_ORIGIN);
@@ -144,12 +170,10 @@ export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
 
   document.addEventListener('mousemove', (e) => {
     if (mode === 'preview' || editingEl) return;
-    const target = findTarget(e);
-    if (!target) {
-      post({ type: 'mi:hover', id: null });
-      return;
+    pendingHoverTarget = findTarget(e);
+    if (!hoverRaf) {
+      hoverRaf = requestAnimationFrame(flushHover);
     }
-    post({ type: 'mi:hover', id: target.getAttribute('data-meinter-id'), tag: target.tagName.toLowerCase(), rect: rectOf(target) });
   }, { passive: true });
 
   document.addEventListener('click', (e) => {
@@ -175,6 +199,8 @@ export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
     if (!target || !hasOnlyText(target)) return;
     e.preventDefault();
     e.stopPropagation();
+    cancelPendingHover();
+    lastHoverId = null;
     finishInlineEdit(true);
     editingEl = target;
     editingOriginalText = (target.textContent || '').trim();
@@ -221,6 +247,10 @@ export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
     if (!data || data.channel !== CHANNEL || data.nonce !== NONCE) return;
     if (data.type === 'mi:mode') {
       if (data.mode !== 'select') finishInlineEdit(true);
+      if (data.mode === 'preview') {
+        cancelPendingHover();
+        lastHoverId = null;
+      }
       mode = data.mode;
     } else if (data.type === 'mi:select-id') {
       selectedId = data.id;

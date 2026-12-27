@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { buildHtmlSrcDoc, buildReactVfsSrcDoc, instrumentHtml, instrumentJsxModule } from '../src/code-engine/instrumentation.js';
+import { getFrameBridgeScript } from '../src/code-engine/frame-bridge-script.js';
+import { buildHtmlSrcDoc, escapeHtmlAttr, instrumentHtml } from '../src/code-engine/instrumentation.js';
+import { buildReactVfsSrcDoc, instrumentJsxModule } from '../src/code-engine/instrumentation-jsx.js';
 
 describe('instrumentation', () => {
   it('injects data-meinter-id onto HTML elements without touching script/style/head tags', () => {
@@ -8,6 +10,7 @@ describe('instrumentation', () => {
     expect(out).toContain('<body data-meinter-id="index.html:');
     expect(out).toContain('<main class="p-4" data-meinter-id="index.html:');
     expect(out).not.toContain('<title data-meinter-id');
+    expect(escapeHtmlAttr(`a"b<c>`)).toBe('a&quot;b&lt;c&gt;');
   });
 
   it('instruments JSXOpeningElements and skips React Fragments', () => {
@@ -31,5 +34,13 @@ describe('instrumentation', () => {
     expect(reactDoc).toContain('class="p-4"');
     expect(reactDoc).toContain('data-meinter-id="src/App.tsx:');
     expect(reactDoc).toContain('nonce-2');
+  });
+
+  it('emits syntactically valid frame bridge script with rAF hover throttling and deduplication', () => {
+    const script = getFrameBridgeScript('nonce-raf', 'http://127.0.0.1:5184');
+    expect(() => new Function(script)).not.toThrow();
+    expect(script).toContain('requestAnimationFrame(flushHover)');
+    expect(script).toContain('if (nextId === lastHoverId) return;');
+    expect(script).toContain('cancelPendingHover()');
   });
 });

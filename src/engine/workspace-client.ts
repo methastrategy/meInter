@@ -4,7 +4,7 @@
  * - DaemonWorkspaceClient (loopback Node 24 daemon for real local repos & reverse proxy)
  */
 
-import { buildHtmlSrcDoc, buildReactVfsSrcDoc } from '../code-engine/instrumentation.js';
+import { buildHtmlSrcDoc } from '../code-engine/instrumentation.js';
 import { VirtualWorkspace } from '../code-engine/vfs.js';
 import {
   detectFileKind,
@@ -22,6 +22,7 @@ export interface WorkspaceClient {
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string, expectedBefore?: string): Promise<void>;
   getPreviewContent(nonce: string): { srcdoc?: string; src?: string };
+  getPreviewContentAsync(nonce: string): Promise<{ srcdoc?: string; src?: string }>;
 }
 
 export class VfsWorkspaceClient implements WorkspaceClient {
@@ -62,8 +63,15 @@ export class VfsWorkspaceClient implements WorkspaceClient {
   getPreviewContent(nonce: string): { srcdoc: string } {
     const entry = this.#vfs.entryFile;
     const source = this.#vfs.readFile(entry);
+    return { srcdoc: buildHtmlSrcDoc(source, entry, nonce) };
+  }
+
+  async getPreviewContentAsync(nonce: string): Promise<{ srcdoc: string }> {
+    const entry = this.#vfs.entryFile;
+    const source = this.#vfs.readFile(entry);
     const kind = detectFileKind(entry);
     if (kind === 'tsx' || kind === 'jsx') {
+      const { buildReactVfsSrcDoc } = await import('../code-engine/instrumentation-jsx.js');
       return { srcdoc: buildReactVfsSrcDoc(source, entry, nonce) };
     }
     return { srcdoc: buildHtmlSrcDoc(source, entry, nonce) };
@@ -186,5 +194,9 @@ export class DaemonWorkspaceClient implements WorkspaceClient {
   getPreviewContent(nonce: string): { src: string } {
     const q = new URLSearchParams({ token: this.#config.token, nonce });
     return { src: `${this.#config.baseUrl}/proxy/?${q.toString()}` };
+  }
+
+  async getPreviewContentAsync(nonce: string): Promise<{ src: string }> {
+    return this.getPreviewContent(nonce);
   }
 }

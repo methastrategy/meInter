@@ -32,6 +32,16 @@ export function isTauriEnv(): boolean {
   return Boolean(win.__TAURI_INTERNALS__ || win.__TAURI__);
 }
 
+export function isDesktopSimEnabled(search?: string): boolean {
+  if (isTauriEnv() || typeof window === 'undefined') return false;
+  try {
+    const query = search ?? window.location.search;
+    return new URLSearchParams(query).get('desktop-sim') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function getDesktopWorkSize(): { width: number; height: number } {
   if (isTauriEnv()) {
     return {

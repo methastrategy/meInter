@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { clampDrawerHeight, DRAWER_MAX_HEIGHT, DRAWER_MIN_HEIGHT } from '../src/editor/code-drawer.js';
 import {
   clampPane,
   DEFAULT_PANE_LAYOUT,
@@ -48,5 +49,8 @@ describe('pane-resizers', () => {
     expect(loadPaneLayout(outOfRange).rightDockWidth).toBe(RIGHT_MIN);
     expect(clampPane(50, LEFT_MIN, LEFT_MAX)).toBe(LEFT_MIN);
     expect(clampPane(900, RIGHT_MIN, RIGHT_MAX)).toBe(RIGHT_MAX);
+    expect(clampDrawerHeight(10)).toBe(DRAWER_MIN_HEIGHT);
+    expect(clampDrawerHeight(999)).toBe(DRAWER_MAX_HEIGHT);
+    expect(clampDrawerHeight(260)).toBe(260);
   });
 });
