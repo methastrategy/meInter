@@ -44,7 +44,8 @@ body{margin:0;font-family:'IBM Plex Sans Thai','Plus Jakarta Sans',system-ui,san
 .text-xs{font-size:12px;line-height:1.4}.text-sm{font-size:14px;line-height:1.5}.text-base{font-size:16px;line-height:1.5}.text-lg{font-size:18px;line-height:1.4}.text-xl{font-size:20px;line-height:1.35}.text-2xl{font-size:24px;line-height:1.3}.text-3xl{font-size:30px;line-height:1.2}.text-4xl{font-size:36px;line-height:1.15}.text-5xl{font-size:48px;line-height:1.08}
 .font-normal{font-weight:400}.font-medium{font-weight:500}.font-semibold{font-weight:600}.font-bold{font-weight:700}
 .text-left{text-align:left}.text-center{text-align:center}.text-right{text-align:right}
-.tracking-tight{letter-spacing:-0.025em}.uppercase{text-transform:uppercase}
+.tracking-tight{letter-spacing:-0.025em}.tracking-normal{letter-spacing:0}.uppercase{text-transform:uppercase}
+.min-h-11{min-height:44px}.min-w-11{min-width:44px}.min-w-0{min-width:0}
 .text-white{color:#fff}.text-zinc-950{color:#09090b}.text-zinc-900{color:#18181b}.text-zinc-500{color:#71717a}.text-zinc-400{color:#a1a1aa}.text-zinc-300{color:#d4d4d8}.text-zinc-100{color:#f4f4f5}.text-lime-400{color:#a3e635}.text-lime-300{color:#bef264}.text-emerald-400{color:#34d399}.text-sky-400{color:#38bdf8}.text-amber-400{color:#fbbf24}.text-rose-400{color:#fb7185}
 .bg-transparent{background-color:transparent}.bg-white{background-color:#fff}.bg-zinc-950{background-color:#09090b}.bg-zinc-900{background-color:#18181b}.bg-zinc-800{background-color:#27272a}.bg-zinc-700{background-color:#3f3f46}.bg-zinc-100{background-color:#f4f4f5}.bg-lime-400{background-color:#a3e635}.bg-lime-500{background-color:#84cc16}.bg-emerald-500{background-color:#10b981}.bg-sky-500{background-color:#0ea5e9}.bg-amber-500{background-color:#f59e0b}.bg-rose-500{background-color:#f43f5e}
 .bg-lime-400\\/10{background-color:rgba(163,230,53,.1)}.bg-zinc-900\\/80{background-color:rgba(24,24,27,.8)}
@@ -82,7 +83,7 @@ export const STARTER_TEMPLATES: readonly StarterTemplateSpec[] = [
       <nav class="flex items-center gap-4">
         <span class="text-sm text-zinc-400">Features</span>
         <span class="text-sm text-zinc-400">Docs</span>
-        <button class="px-4 py-2 rounded-md bg-lime-400 text-zinc-950 font-semibold text-sm">Get Started</button>
+        <button class="inline-flex items-center justify-center min-h-11 px-4 py-2 rounded-md bg-lime-400 text-zinc-950 font-semibold text-sm">Get Started</button>
       </nav>
     </header>
 
@@ -91,8 +92,8 @@ export const STARTER_TEMPLATES: readonly StarterTemplateSpec[] = [
       <h1 class="text-4xl font-bold text-white m-0">Design visually. Ship real source code.</h1>
       <p class="text-base text-zinc-400 m-0">Click any element to inspect spacing, typography, and Tailwind classes. Double-click text to edit inline — every change writes clean code with instant Undo/Redo.</p>
       <div class="flex items-center gap-3 pt-2">
-        <button class="px-5 py-3 rounded-lg bg-lime-400 text-zinc-950 font-semibold text-sm">Start Editing</button>
-        <button class="px-5 py-3 rounded-lg bg-zinc-800 text-zinc-100 font-medium text-sm border border-zinc-700">Inspect Code</button>
+        <button class="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-lime-400 text-zinc-950 font-semibold text-sm">Start Editing</button>
+        <button class="inline-flex items-center justify-center min-h-11 px-5 py-3 rounded-lg bg-zinc-800 text-zinc-100 font-medium text-sm border border-zinc-700">Inspect Code</button>
       </div>
     </section>
 
