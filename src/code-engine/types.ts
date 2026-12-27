@@ -86,7 +86,7 @@ export interface WorkspaceFileEntry {
 
 export interface WorkspaceSnapshot {
   mode: WorkspaceMode;
-  backend: 'vfs' | 'daemon';
+  backend: 'vfs' | 'daemon' | 'tauri';
   name: string;
   entryFile: string;
   files: WorkspaceFileEntry[];

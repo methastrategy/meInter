@@ -13,6 +13,7 @@ import {
   patchHtmlClasses,
   patchHtmlText,
   reorderHtmlNode,
+  scanHtmlOpenTags,
 } from '../code-engine/html-patcher.js';
 import { createZipArchive, prepareExportFiles } from '../code-engine/zip-export.js';
 import { CommandHistory } from '../code-engine/history.js';
@@ -33,6 +34,7 @@ import { CodeInspectorPanel } from '../editor/inspector-panel.js';
 import { TreePanel } from '../editor/tree-panel.js';
 import {
   DaemonWorkspaceClient,
+  TauriWorkspaceClient,
   VfsWorkspaceClient,
   type WorkspaceClient,
 } from '../engine/workspace-client.js';
@@ -401,6 +403,29 @@ export class MeInterApp {
   #openConnect(tab: 'builder' | 'attach'): void {
     openConnectModal(tab, {
       onNewVfsProject: (tpl) => this.startVfsTemplate(tpl),
+      onOpenNativeFolder: async () => {
+        const nativeClient = await TauriWorkspaceClient.pickAndOpen('code-first');
+        if (!nativeClient) return;
+        const snap = nativeClient.getSnapshot();
+        this.#client = nativeClient;
+        this.#activeFile = snap.entryFile;
+        this.#history.clear();
+        this.#latestDiff = '';
+        this.#dirty = false;
+        this.#selectedNode = null;
+        this.#stage.clearSelection();
+        this.#treePanel.setSelectedId(null);
+        this.#inspector.setNode(null);
+        this.#inspector.setDiff('');
+        recordRecentWorkspace({ id: `local:${snap.rootDir}`, name: snap.name, mode: snap.mode, entryFile: snap.entryFile });
+        this.#treePanel.setFiles(snap.files, this.#activeFile, false);
+        this.#header.setModeBadge(snap.mode);
+        this.#header.setTitle(snap.name, false);
+        this.navigate('editor');
+        this.#refreshPreview(false);
+        void this.#syncCodeDrawer();
+        showToast(`Opened ${snap.name}`, 'success');
+      },
       onAttachDaemon: async ({ baseUrl, token, rootDir, targetUrl, mode }) => {
         const daemon = await DaemonWorkspaceClient.openRepo(
           { baseUrl, token },
@@ -812,16 +837,34 @@ export class MeInterApp {
     showToast(`Deleted <${tag}>`, 'info');
   }
 
+  #syncSelectedNodeFromSource(file: string, source: string): void {
+    if (!this.#selectedNode || this.#selectedNode.loc.file !== file) return;
+    if (detectFileKind(file) !== 'html') return;
+    const match = scanHtmlOpenTags(source).find(
+      (t) => t.line === this.#selectedNode?.loc.line && t.col === this.#selectedNode?.loc.col,
+    );
+    if (!match) return;
+    const nextClass = match.classAttr?.value ?? '';
+    let nextText = this.#selectedNode.text;
+    if (!match.selfClosing && match.closeStart !== undefined) {
+      const inner = source.slice(match.openEnd, match.closeStart);
+      if (!inner.includes('<')) nextText = inner.trim();
+    }
+    this.#selectedNode = { ...this.#selectedNode, className: nextClass, text: nextText };
+    this.#inspector.setNode(this.#selectedNode);
+  }
+
   async #commitPatch(file: string, before: string, after: string, diff: string, label: string): Promise<void> {
     if (!this.#client) return;
     await this.#client.writeFile(file, after, before);
     this.#history.push({ label, file, before, after });
     this.#latestDiff = diff;
     this.#dirty = true;
+    this.#syncSelectedNodeFromSource(file, after);
     this.#inspector.setDiff(diff);
     this.#header.setTitle(this.#client.getSnapshot().name, true);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
-    if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
+    if (this.#client.backend !== 'daemon' || !this.#client.getSnapshot().targetUrl) {
       this.#refreshPreview(this.#selectedNode !== null);
     }
     void this.#syncCodeDrawer();
@@ -835,10 +878,11 @@ export class MeInterApp {
     await this.#client.writeFile(entry.file, entry.before, entry.after);
     this.#dirty = this.#history.canUndo;
     this.#latestDiff = this.#history.canUndo ? createUnifiedDiff(entry.file, entry.after, entry.before) : '';
+    this.#syncSelectedNodeFromSource(entry.file, entry.before);
     this.#inspector.setDiff(this.#latestDiff);
     this.#header.setTitle(this.#client.getSnapshot().name, this.#dirty);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
-    if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
+    if (this.#client.backend !== 'daemon' || !this.#client.getSnapshot().targetUrl) {
       this.#refreshPreview(this.#selectedNode !== null);
     }
     void this.#syncCodeDrawer();
@@ -853,10 +897,11 @@ export class MeInterApp {
     await this.#client.writeFile(entry.file, entry.after, entry.before);
     this.#dirty = true;
     this.#latestDiff = createUnifiedDiff(entry.file, entry.before, entry.after);
+    this.#syncSelectedNodeFromSource(entry.file, entry.after);
     this.#inspector.setDiff(this.#latestDiff);
     this.#header.setTitle(this.#client.getSnapshot().name, true);
     this.#header.setUndoRedoState(this.#history.canUndo, this.#history.canRedo);
-    if (this.#client.backend === 'vfs' || !this.#client.getSnapshot().targetUrl) {
+    if (this.#client.backend !== 'daemon' || !this.#client.getSnapshot().targetUrl) {
       this.#refreshPreview(this.#selectedNode !== null);
     }
     void this.#syncCodeDrawer();
@@ -1010,7 +1055,9 @@ export class MeInterApp {
       ? 'Ready (No Workspace)'
       : snap.backend === 'daemon'
         ? 'Daemon Connected'
-        : 'VFS Builder';
+        : snap.backend === 'tauri'
+          ? 'Local Desktop'
+          : 'VFS Builder';
     const selLabel = this.#selectedNode
       ? `<${this.#selectedNode.tag}> · ${this.#selectedNode.loc.line}:${this.#selectedNode.loc.col}`
       : 'No selection';

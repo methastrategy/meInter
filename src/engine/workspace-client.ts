@@ -1,6 +1,7 @@
 /**
  * Unified WorkspaceClient abstraction bridging:
  * - VfsWorkspaceClient (in-memory Builder Mode, zero backend, static web safe)
+ * - TauriWorkspaceClient (native desktop dialog/fs — zero manual daemon required)
  * - DaemonWorkspaceClient (loopback Node 24 daemon for real local repos & reverse proxy)
  */
 
@@ -16,7 +17,7 @@ import {
 } from '../code-engine/types.js';
 
 export interface WorkspaceClient {
-  readonly backend: 'vfs' | 'daemon';
+  readonly backend: 'vfs' | 'daemon' | 'tauri';
   readonly mode: WorkspaceMode;
   getSnapshot(): WorkspaceSnapshot;
   listFiles(): Promise<WorkspaceFileEntry[]>;
@@ -70,6 +71,155 @@ export class VfsWorkspaceClient implements WorkspaceClient {
   async getPreviewContentAsync(nonce: string, targetFile?: string): Promise<{ srcdoc: string }> {
     const entry = targetFile && this.#vfs.hasFile(targetFile) ? targetFile : this.#vfs.entryFile;
     const source = this.#vfs.readFile(entry);
+    const kind = detectFileKind(entry);
+    const twRuntime = await loadTailwindBrowserRuntime().catch(() => undefined);
+    if (kind === 'tsx' || kind === 'jsx') {
+      const { buildReactVfsSrcDoc } = await import('../code-engine/instrumentation-jsx.js');
+      return { srcdoc: buildReactVfsSrcDoc(source, entry, nonce, twRuntime) };
+    }
+    return { srcdoc: buildHtmlSrcDoc(source, entry, nonce, twRuntime) };
+  }
+}
+
+const TAURI_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'target', '.next', '.turbo']);
+const TAURI_MAX_FILES = 250;
+
+export function joinSafeLocalPath(rootDir: string, relPath: string): string {
+  if (!relPath || relPath.includes('\0')) {
+    throw new Error('Invalid relative path');
+  }
+  const normalizedRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (normalizedRel.startsWith('/') || /^[a-zA-Z]:/.test(relPath)) {
+    throw new Error('Absolute paths are not allowed');
+  }
+  const segments = normalizedRel.split('/');
+  if (segments.some((s) => s === '..')) {
+    throw new Error('Path traversal outside workspace root blocked');
+  }
+  const sep = rootDir.includes('\\') ? '\\' : '/';
+  const cleanRoot = rootDir.replace(/[\\/]+$/, '');
+  return `${cleanRoot}${sep}${segments.filter((s) => s && s !== '.').join(sep)}`;
+}
+
+function inferEntryFileFromList(files: WorkspaceFileEntry[]): string {
+  const preferred = ['src/App.tsx', 'src/App.jsx', 'app/page.tsx', 'index.html'];
+  for (const p of preferred) {
+    if (files.some((f) => f.path === p)) return p;
+  }
+  return files[0]?.path ?? 'index.html';
+}
+
+function baseNameOf(dir: string): string {
+  const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts[parts.length - 1] || dir;
+}
+
+/**
+ * Native Tauri v2 desktop workspace client using `@tauri-apps/plugin-dialog` & `@tauri-apps/plugin-fs`.
+ * Loaded lazily so web builds never pull desktop IPC code eagerly.
+ */
+export class TauriWorkspaceClient implements WorkspaceClient {
+  readonly backend = 'tauri' as const;
+  readonly mode: WorkspaceMode;
+  readonly #rootDir: string;
+  #snapshot: WorkspaceSnapshot;
+
+  constructor(rootDir: string, snapshot: WorkspaceSnapshot) {
+    this.#rootDir = rootDir;
+    this.mode = snapshot.mode;
+    this.#snapshot = snapshot;
+  }
+
+  static async pickAndOpen(mode: WorkspaceMode = 'code-first'): Promise<TauriWorkspaceClient | null> {
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: 'Open Local Project Folder',
+    });
+    if (!selected || Array.isArray(selected)) return null;
+    return TauriWorkspaceClient.openFolder(selected, mode);
+  }
+
+  static async openFolder(rootDir: string, mode: WorkspaceMode = 'code-first'): Promise<TauriWorkspaceClient> {
+    const files = await TauriWorkspaceClient.#scanDir(rootDir);
+    const entryFile = inferEntryFileFromList(files);
+    const name = baseNameOf(rootDir);
+    return new TauriWorkspaceClient(rootDir, {
+      mode,
+      backend: 'tauri',
+      name,
+      entryFile,
+      files,
+      rootDir,
+    });
+  }
+
+  static async #scanDir(rootDir: string): Promise<WorkspaceFileEntry[]> {
+    const { readDir, stat } = await import('@tauri-apps/plugin-fs');
+    const out: WorkspaceFileEntry[] = [];
+
+    const walk = async (prefix: string): Promise<void> => {
+      if (out.length >= TAURI_MAX_FILES) return;
+      const dirPath = prefix ? joinSafeLocalPath(rootDir, prefix) : rootDir;
+      const entries = await readDir(dirPath);
+      for (const entry of entries) {
+        if (out.length >= TAURI_MAX_FILES) break;
+        if (!entry.name || TAURI_SKIP_DIRS.has(entry.name)) continue;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory) {
+          await walk(rel);
+        } else if (entry.isFile) {
+          let size = 0;
+          try {
+            const info = await stat(joinSafeLocalPath(rootDir, rel));
+            size = info.size;
+          } catch {
+            size = 0;
+          }
+          out.push({ path: rel.replace(/\\/g, '/'), kind: detectFileKind(rel), size });
+        }
+      }
+    };
+
+    await walk('');
+    return out.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  getSnapshot(): WorkspaceSnapshot {
+    return this.#snapshot;
+  }
+
+  async listFiles(): Promise<WorkspaceFileEntry[]> {
+    const files = await TauriWorkspaceClient.#scanDir(this.#rootDir);
+    this.#snapshot = { ...this.#snapshot, files };
+    return files;
+  }
+
+  async readFile(relPath: string): Promise<string> {
+    const { readTextFile } = await import('@tauri-apps/plugin-fs');
+    return readTextFile(joinSafeLocalPath(this.#rootDir, relPath));
+  }
+
+  async writeFile(relPath: string, content: string, expectedBefore?: string): Promise<void> {
+    const { readTextFile, writeTextFile } = await import('@tauri-apps/plugin-fs');
+    const abs = joinSafeLocalPath(this.#rootDir, relPath);
+    if (expectedBefore !== undefined) {
+      const current = await readTextFile(abs);
+      if (current !== expectedBefore) {
+        throw new Error('File changed on disk since last read; reload before patching');
+      }
+    }
+    await writeTextFile(abs, content);
+  }
+
+  getPreviewContent(_nonce: string): { srcdoc: string } {
+    return { srcdoc: '<!doctype html><html><body style="background:#09090b;color:#a1a1aa;font-family:sans-serif;padding:24px;">Loading preview…</body></html>' };
+  }
+
+  async getPreviewContentAsync(nonce: string, targetFile?: string): Promise<{ srcdoc: string }> {
+    const entry = targetFile || this.#snapshot.entryFile;
+    const source = await this.readFile(entry);
     const kind = detectFileKind(entry);
     const twRuntime = await loadTailwindBrowserRuntime().catch(() => undefined);
     if (kind === 'tsx' || kind === 'jsx') {

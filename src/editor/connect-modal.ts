@@ -5,10 +5,12 @@
 import { STARTER_TEMPLATES } from '../code-engine/templates.js';
 import type { BuilderTemplateId } from '../code-engine/types.js';
 import { DaemonWorkspaceClient } from '../engine/workspace-client.js';
+import { isTauriEnv } from '../ui/desktop-stage.js';
 import { openModal } from '../ui/modals.js';
 
 export interface ConnectModalCallbacks {
   onNewVfsProject: (templateId: BuilderTemplateId) => void;
+  onOpenNativeFolder?: () => Promise<void>;
   onAttachDaemon: (opts: {
     baseUrl: string;
     token: string;
@@ -144,6 +146,31 @@ export function openConnectModal(
 
     const form = document.createElement('div');
     form.className = 'mi-form-stack';
+
+    if (isTauriEnv() && callbacks.onOpenNativeFolder) {
+      const nativeBtn = document.createElement('button');
+      nativeBtn.type = 'button';
+      nativeBtn.className = 'mi-btn mi-btn-primary';
+      nativeBtn.textContent = 'Open Local Folder (Native Dialog — Zero CLI)';
+      nativeBtn.addEventListener('click', async () => {
+        statusEl.style.color = 'var(--ink-secondary)';
+        statusEl.textContent = 'Opening folder picker…';
+        try {
+          await callbacks.onOpenNativeFolder?.();
+          modal.close();
+        } catch (err) {
+          statusEl.style.color = 'var(--status-danger)';
+          statusEl.textContent = err instanceof Error ? err.message : 'Failed to open folder';
+        }
+      });
+      const sep = document.createElement('p');
+      sep.style.margin = '0';
+      sep.style.fontSize = '11px';
+      sep.style.color = 'var(--ink-muted)';
+      sep.textContent = 'Or connect to a local dev server via the loopback daemon below:';
+      form.append(nativeBtn, sep);
+    }
+
     const urlInp = inputField('Daemon URL (loopback)', saved.baseUrl, 'http://127.0.0.1:5185');
     const tokInp = inputField('Daemon Token (from npm run daemon stdout)', saved.token, 'Paste ephemeral token', 'password');
     const rootInp = inputField('Local Project Folder', saved.rootDir, 'd:\\path\\to\\your-app');
