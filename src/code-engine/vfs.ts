@@ -11,7 +11,18 @@ import {
 
 export const VFS_STORAGE_KEY = 'meinter.v2.vfs';
 
+export interface VfsAssetEntry {
+  mime: string;
+  dataUrl: string;
+  size: number;
+}
+
+export interface VfsAssetRecord extends VfsAssetEntry {
+  path: string;
+}
+
 interface StoredVfs {
+  projectId?: string;
   name: string;
   entryFile: string;
   files: Record<string, string>;
@@ -26,10 +37,20 @@ function safeStorage(): Storage | null {
 }
 
 export class VirtualWorkspace {
+  #projectId = 'default';
   #name = 'Untitled';
   #entryFile = 'index.html';
   #files = new Map<string, string>();
+  #assets = new Map<string, VfsAssetEntry>();
   #dirty = false;
+
+  get projectId(): string {
+    return this.#projectId;
+  }
+
+  get assets(): Map<string, VfsAssetEntry> {
+    return this.#assets;
+  }
 
   get name(): string {
     return this.#name;
@@ -43,11 +64,19 @@ export class VirtualWorkspace {
     return this.#dirty;
   }
 
+  setProjectId(id: string): void {
+    const cleaned = id.trim();
+    if (!cleaned) throw new Error('Project ID cannot be empty');
+    this.#projectId = cleaned;
+  }
+
   loadTemplate(templateId: BuilderTemplateId): void {
     const tpl = getStarterTemplate(templateId);
+    this.#projectId = `tpl-${templateId}-${Date.now().toString(36)}`;
     this.#name = tpl.title;
     this.#entryFile = tpl.entryFile;
     this.#files.clear();
+    this.#assets.clear();
     for (const [path, content] of Object.entries(tpl.files)) {
       this.#files.set(normalizeVfsPath(path), content);
     }
@@ -55,15 +84,40 @@ export class VirtualWorkspace {
     this.persist();
   }
 
-  loadFromMap(name: string, entryFile: string, files: Record<string, string>): void {
+  loadFromMap(
+    name: string,
+    entryFile: string,
+    files: Record<string, string>,
+    opts?: {
+      projectId?: string;
+      assets?: Record<string, VfsAssetEntry> | Map<string, VfsAssetEntry>;
+      persist?: boolean;
+    },
+  ): void {
+    if (opts?.projectId) this.#projectId = opts.projectId;
     this.#name = name;
     this.#entryFile = normalizeVfsPath(entryFile);
     this.#files.clear();
     for (const [path, content] of Object.entries(files)) {
       this.#files.set(normalizeVfsPath(path), content);
     }
+    this.#assets.clear();
+    if (opts?.assets) {
+      const entries = opts.assets instanceof Map
+        ? opts.assets.entries()
+        : Object.entries(opts.assets);
+      for (const [path, entry] of entries) {
+        if (entry && typeof entry.dataUrl === 'string') {
+          this.#assets.set(normalizeAssetPath(path), {
+            mime: entry.mime || 'application/octet-stream',
+            dataUrl: entry.dataUrl,
+            size: Number.isFinite(entry.size) ? entry.size : entry.dataUrl.length,
+          });
+        }
+      }
+    }
     this.#dirty = false;
-    this.persist();
+    if (opts?.persist !== false) this.persist();
   }
 
   restore(storage: Pick<Storage, 'getItem'> | null = safeStorage()): boolean {
@@ -73,6 +127,9 @@ export class VirtualWorkspace {
       if (!raw) return false;
       const parsed = JSON.parse(raw) as StoredVfs;
       if (!parsed || typeof parsed.entryFile !== 'string' || !parsed.files) return false;
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        this.#projectId = parsed.projectId.trim();
+      }
       this.#name = parsed.name || 'Workspace';
       this.#entryFile = normalizeVfsPath(parsed.entryFile);
       this.#files.clear();
@@ -90,11 +147,57 @@ export class VirtualWorkspace {
     try {
       const files: Record<string, string> = {};
       for (const [p, c] of this.#files) files[p] = c;
-      const payload: StoredVfs = { name: this.#name, entryFile: this.#entryFile, files };
+      const payload: StoredVfs = {
+        projectId: this.#projectId,
+        name: this.#name,
+        entryFile: this.#entryFile,
+        files,
+      };
       storage.setItem(VFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       /* ignore quota failures */
     }
+  }
+
+  addAsset(path: string, asset: VfsAssetEntry): string {
+    const key = normalizeAssetPath(path);
+    if (!asset || typeof asset.dataUrl !== 'string' || !asset.dataUrl.startsWith('data:')) {
+      throw new Error('Asset must provide a valid data: URL');
+    }
+    this.#assets.set(key, {
+      mime: asset.mime || 'application/octet-stream',
+      dataUrl: asset.dataUrl,
+      size: Number.isFinite(asset.size) && asset.size >= 0 ? asset.size : asset.dataUrl.length,
+    });
+    this.#dirty = true;
+    return key;
+  }
+
+  removeAsset(path: string): boolean {
+    const key = normalizeAssetPath(path);
+    const deleted = this.#assets.delete(key);
+    if (deleted) this.#dirty = true;
+    return deleted;
+  }
+
+  getAsset(path: string): VfsAssetEntry | undefined {
+    try {
+      return this.#assets.get(normalizeAssetPath(path));
+    } catch {
+      return undefined;
+    }
+  }
+
+  listAssets(): VfsAssetRecord[] {
+    return [...this.#assets.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([path, entry]) => ({ path, ...entry }));
+  }
+
+  getAssetsRecord(): Record<string, VfsAssetEntry> {
+    const out: Record<string, VfsAssetEntry> = {};
+    for (const [k, v] of this.#assets) out[k] = { ...v };
+    return out;
   }
 
   listFiles(): WorkspaceFileEntry[] {
@@ -219,4 +322,16 @@ export function buildBlankPageHtml(title: string): string {
 
 export function normalizeVfsPath(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\.?\//, '');
+}
+
+export function normalizeAssetPath(p: string): string {
+  const norm = normalizeVfsPath(p.trim());
+  if (!norm || norm.includes('\0') || /^[a-zA-Z]:/.test(norm) || norm.startsWith('/')) {
+    throw new Error(`Invalid asset path: ${p}`);
+  }
+  const parts = norm.split('/').filter((s) => s && s !== '.');
+  if (parts.length === 0 || parts.some((s) => s === '..')) {
+    throw new Error(`Asset path traversal blocked: ${p}`);
+  }
+  return parts.join('/');
 }
