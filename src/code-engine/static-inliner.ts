@@ -142,6 +142,12 @@ function getHtmlAttr(tag: string, name: string): { value: string; start: number;
   return { value, start: m.index, end: m.index + m[0].length, quote };
 }
 
+const SAFE_DATA_URL_RE = /^data:[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;[a-z0-9._-]+=[a-z0-9._-]+)*;base64,[A-Za-z0-9+/=]+$/i;
+
+function isSafeBase64DataUrl(raw: string): boolean {
+  return SAFE_DATA_URL_RE.test(raw) && !/["'<>\s()]/.test(raw);
+}
+
 function isDataUri(ref: string): boolean {
   return /^data:/i.test(ref.trim());
 }
@@ -211,7 +217,7 @@ export async function inlineLocalHtmlAssets(opts: StaticInlinerOptions): Promise
       skipped.push({ ref: trimmed, reason: 'missing' });
       return null;
     }
-    if (!payload.dataUrl.startsWith('data:')) {
+    if (!isSafeBase64DataUrl(payload.dataUrl)) {
       skipped.push({ ref: trimmed, reason: 'blocked' });
       return null;
     }
@@ -308,7 +314,8 @@ export async function inlineLocalHtmlAssets(opts: StaticInlinerOptions): Promise
     const hit = styleMatches[i];
     const nextBody = await rewriteCssUrls(hit.body, opts.entryFile);
     if (nextBody === hit.body) continue;
-    const replacement = `<style${hit.attrs}>${nextBody}</style>`;
+    const safeBody = nextBody.replace(/<\/style/gi, () => '<\\/style');
+    const replacement = `<style${hit.attrs}>${safeBody}</style>`;
     html = html.slice(0, hit.start) + replacement + html.slice(hit.end);
   }
 

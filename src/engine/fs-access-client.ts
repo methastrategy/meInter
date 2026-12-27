@@ -250,11 +250,26 @@ export class FsAccessWorkspaceClient {
   }
 
   async renameFile(oldPath: string, newPath: string): Promise<void> {
-    const content = await this.readFile(oldPath);
-    await this.createFile(newPath, content);
-    await this.deleteFile(oldPath);
-    const nextEntry = this.#snapshot.entryFile === oldPath ? newPath : this.#snapshot.entryFile;
+    const from = splitSafeRelativePath(oldPath).join('/');
+    const to = splitSafeRelativePath(newPath).join('/');
+    if (from === to) return;
+
+    const srcHandle = await this.#getFileHandle(from, false);
+    const srcFile = await srcHandle.getFile();
+    const bytes = new Uint8Array(await srcFile.arrayBuffer());
+
+    const dstHandle = await this.#getFileHandle(to, true);
+    const writable = await dstHandle.createWritable();
+    await writable.write(bytes);
+    await writable.close();
+
+    const oldSegments = from.split('/');
+    const { dir, name } = await this.#resolveParentDir(oldSegments, false);
+    await dir.removeEntry(name, { recursive: false });
+
+    const nextEntry = this.#snapshot.entryFile === from ? to : this.#snapshot.entryFile;
     this.#snapshot = { ...this.#snapshot, entryFile: nextEntry };
+    await this.listFiles();
   }
 
   async deleteFile(relPath: string): Promise<void> {

@@ -177,4 +177,58 @@ describe('audit-autofix & starter touch targets', () => {
     expect(tips.map((t) => t.rule)).toContain('THAI');
     expect(adviseSelectedNode(null, report)).toEqual([]);
   });
+
+  it('preserves text-6xl/wrap/ellipsis utilities on WCAG fix and picks dark ink on light bg', () => {
+    const html = '<h1 class="text-6xl text-balance text-ellipsis text-zinc-500">Big</h1>';
+    const fix = autoFixHtmlFinding(html, 'index.html', {
+      rule: 'WCAG',
+      severity: 'error',
+      message: 'Low contrast',
+      metric: '2.2:1',
+      fixHint: 'boost',
+      targetId: 'index.html:1:1',
+    }, { surfaceIsLight: true, backgroundColor: '#ffffff' });
+    expect(fix.changed).toBe(true);
+    expect(fix.after).toContain('text-6xl');
+    expect(fix.after).toContain('text-balance');
+    expect(fix.after).toContain('text-ellipsis');
+    expect(fix.after).toContain('text-zinc-900');
+    expect(fix.after).not.toContain('text-zinc-500');
+
+    const lightNode: SelectedNodeInfo = {
+      id: 'index.html:1:1',
+      tag: 'p',
+      text: 'Hello',
+      loc: { file: 'index.html', line: 1, col: 1 },
+      className: 'text-zinc-400',
+      classMode: 'static',
+      computedStyles: { color: '#a1a1aa' },
+      rect: { x: 0, y: 0, width: 120, height: 24 },
+      parentTag: 'div',
+      parentDisplay: 'block',
+      outerHtmlSnippet: '<p>Hello</p>',
+      childrenCount: 0,
+      effectiveBg: '#ffffff',
+    };
+    const lightTips = adviseSelectedNode(lightNode, {
+      score: 88,
+      errorCount: 1,
+      warnCount: 0,
+      domNodes: 5,
+      overflowPx: 0,
+      findings: [
+        {
+          rule: 'WCAG',
+          severity: 'error',
+          message: 'Low contrast',
+          metric: '2.5:1 (FAIL)',
+          fixHint: 'boost',
+          targetId: 'index.html:1:1',
+          tag: 'p',
+        },
+      ],
+    });
+    expect(lightTips[0]?.id).toBe('wcag-boost');
+    expect(lightTips[0]?.classesToAdd).toEqual(['text-zinc-900']);
+  });
 });

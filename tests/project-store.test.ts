@@ -13,6 +13,7 @@ import {
   type StorageLike,
 } from '../src/code-engine/project-store.js';
 import { VFS_STORAGE_KEY, VirtualWorkspace } from '../src/code-engine/vfs.js';
+import { FsAccessWorkspaceClient } from '../src/engine/fs-access-client.js';
 
 function createMemoryStorage(): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -179,5 +180,77 @@ describe('project-store & VirtualWorkspace assets', () => {
 
     expect(vfs.removeAsset('assets/hero.png')).toBe(true);
     expect(vfs.listAssets()).toHaveLength(0);
+  });
+
+  it('FsAccessWorkspaceClient.renameFile skips self-rename and preserves binary bytes', async () => {
+    const store = new Map<string, Uint8Array>();
+    store.set('index.html', new TextEncoder().encode('<h1>Hi</h1>'));
+    store.set('logo.bin', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00, 0xfe]));
+
+    let removedCount = 0;
+    const makeFileHandle = (name: string) => ({
+      kind: 'file' as const,
+      name,
+      getFile: async () => {
+        const bytes = store.get(name) ?? new Uint8Array();
+        return {
+          size: bytes.byteLength,
+          type: 'application/octet-stream',
+          text: async () => new TextDecoder().decode(bytes),
+          arrayBuffer: async () => bytes.slice().buffer,
+        } as unknown as File;
+      },
+      createWritable: async () => {
+        const chunks: Uint8Array[] = [];
+        return {
+          write: async (data: string | Uint8Array | BufferSource) => {
+            if (typeof data === 'string') chunks.push(new TextEncoder().encode(data));
+            else if (data instanceof Uint8Array) chunks.push(data.slice());
+            else chunks.push(new Uint8Array(data as ArrayBuffer).slice());
+          },
+          close: async () => {
+            const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const c of chunks) {
+              merged.set(c, offset);
+              offset += c.byteLength;
+            }
+            store.set(name, merged);
+          },
+        };
+      },
+    });
+
+    const mockRoot = {
+      kind: 'directory' as const,
+      name: 'mock-root',
+      async *entries() {
+        for (const k of store.keys()) {
+          yield [k, makeFileHandle(k)] as [string, ReturnType<typeof makeFileHandle>];
+        }
+      },
+      getDirectoryHandle: async () => mockRoot,
+      getFileHandle: async (name: string, opts?: { create?: boolean }) => {
+        if (!store.has(name) && !opts?.create) throw new Error(`Missing: ${name}`);
+        return makeFileHandle(name);
+      },
+      removeEntry: async (name: string) => {
+        removedCount++;
+        store.delete(name);
+      },
+    };
+
+    const client = await FsAccessWorkspaceClient.fromDirectoryHandle(mockRoot);
+
+    // Self-rename with equivalent normalized path MUST NOT delete the file
+    await client.renameFile('./index.html', 'index.html');
+    expect(store.has('index.html')).toBe(true);
+    expect(removedCount).toBe(0);
+
+    // Binary rename MUST preserve raw bytes without UTF-8 replacement corruption
+    await client.renameFile('logo.bin', 'renamed.bin');
+    expect(store.has('logo.bin')).toBe(false);
+    expect(Array.from(store.get('renamed.bin') ?? [])).toEqual([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00, 0xfe]);
   });
 });

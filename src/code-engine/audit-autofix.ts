@@ -3,7 +3,7 @@
  * Pure TypeScript — zero cloud, zero dependencies beyond existing engine helpers.
  */
 
-import { contrastRatio } from './craft-auditor.js';
+import { contrastRatio, parseCssColor, relativeLuminance } from './craft-auditor.js';
 import {
   applyRanges,
   makePatchResult,
@@ -30,6 +30,9 @@ export const AUTO_FIXABLE_RULES = new Set([
 
 export const REDUCED_MOTION_RULE_CSS =
   '@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; } }';
+
+const TEXT_COLOR_REMOVE_RE =
+  /^text-(?!(?:xs|sm|base|lg|[2-9]?xl|left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)$)/;
 
 const DARK_BOOST_CANDIDATES: ReadonlyArray<{ cls: string; hex: string }> = [
   { cls: 'text-zinc-100', hex: '#f4f4f5' },
@@ -177,7 +180,7 @@ export function autoFixHtmlFinding(
         loc.line,
         loc.col,
         [cls],
-        [/^text-(?!xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|left|center|right|justify)/],
+        [TEXT_COLOR_REMOVE_RE],
       );
     }
 
@@ -316,27 +319,33 @@ export function adviseSelectedNode(
   // 3. Matching WCAG contrast finding for this node
   const wcagFinding = report?.findings.find((f) => f.rule === 'WCAG' && f.targetId === node.id);
   if (wcagFinding) {
+    const parsedBg = parseCssColor(node.effectiveBg);
+    const surfaceIsLight = parsedBg ? relativeLuminance(parsedBg) > 0.4 : false;
+    const boost = pickWcagBoostClass({ backgroundColor: node.effectiveBg, surfaceIsLight });
     chips.push({
       id: 'wcag-boost',
       rule: 'WCAG',
       label: 'Boost contrast >= 4.5:1',
       reason: `Current contrast is ${wcagFinding.metric}. Raise ink luminance for WCAG AA.`,
       severity: 'warn',
-      classesToAdd: ['text-zinc-100'],
-      classesToRemove: [/^text-(?!xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|left|center|right|justify)/],
+      classesToAdd: [boost.cls],
+      classesToRemove: [TEXT_COLOR_REMOVE_RE],
       patchFinding: wcagFinding,
     });
   } else if (node.computedStyles?.color && node.effectiveBg) {
     const ratio = contrastRatio(node.computedStyles.color, node.effectiveBg);
     if (ratio >= 4.5 && ratio < 7) {
+      const parsedBg = parseCssColor(node.effectiveBg);
+      const surfaceIsLight = parsedBg ? relativeLuminance(parsedBg) > 0.4 : false;
+      const aaaCls = surfaceIsLight ? 'text-zinc-950' : 'text-white';
       chips.push({
         id: 'wcag-aaa',
         rule: 'WCAG',
         label: 'Raise contrast to AAA',
         reason: `Contrast is ${ratio.toFixed(2)}:1 (AA). Bump to >= 7.0:1 for AAA readability.`,
         severity: 'info',
-        classesToAdd: ['text-white'],
-        classesToRemove: [/^text-(?!xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|left|center|right|justify)/],
+        classesToAdd: [aaaCls],
+        classesToRemove: [TEXT_COLOR_REMOVE_RE],
       });
     }
   }

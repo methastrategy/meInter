@@ -105,4 +105,27 @@ describe('static-inliner', () => {
     expect(overTotal.capped).toBe(true);
     expect(overTotal.skipped.some((s) => s.reason === 'total-cap')).toBe(true);
   });
+
+  it('blocks malformed or injectable data: URIs returned by readDataUrl', async () => {
+    const html = '<html><body><img src="./evil.svg"><img src="./quote.png"></body></html>';
+    const res = await inlineLocalHtmlAssets({
+      html,
+      entryFile: 'index.html',
+      readText: () => null,
+      readDataUrl: (path) => {
+        if (path === 'evil.svg') {
+          return { dataUrl: 'data:image/svg+xml,<svg onload=alert(1)>', size: 32 };
+        }
+        if (path === 'quote.png') {
+          return { dataUrl: 'data:image/png;base64,AAAA"onerror="alert(1)', size: 24 };
+        }
+        return null;
+      },
+    });
+    expect(res.inlinedAssets).toHaveLength(0);
+    expect(res.skipped).toContainEqual({ ref: './evil.svg', reason: 'blocked' });
+    expect(res.skipped).toContainEqual({ ref: './quote.png', reason: 'blocked' });
+    expect(res.html).not.toContain('onload=alert(1)');
+    expect(res.html).not.toContain('onerror=');
+  });
 });
