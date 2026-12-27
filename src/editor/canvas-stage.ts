@@ -39,13 +39,15 @@ export class CanvasStage {
   readonly #selectBox = document.createElement('div');
   readonly #selectBadge = document.createElement('div');
   readonly #banner = document.createElement('div');
-  readonly #nonce = `mi-${Math.random().toString(36).slice(2, 10)}`;
+  readonly #nonce = createNonce();
   readonly #callbacks: CanvasStageCallbacks;
 
   #mode: EditorToolMode = 'select';
   #viewport: ViewportPresetId = 'desktop';
   #zoom = 1;
   #selectedNode: SelectedNodeInfo | null = null;
+  #expectedFrameOrigin = 'null';
+  #framePostTargetOrigin = '*';
   #messageListener: (e: MessageEvent) => void;
 
   constructor(callbacks: CanvasStageCallbacks) {
@@ -62,7 +64,8 @@ export class CanvasStage {
     this.#frameWrap.style.height = '720px';
 
     this.#iframe.title = 'meInter Live Preview';
-    this.#iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+    this.#iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
+    this.#iframe.setAttribute('referrerpolicy', 'no-referrer');
 
     this.#gizmoLayer.className = 'mi-gizmo-layer';
     this.#hoverBox.className = 'mi-gizmo-hover';
@@ -111,9 +114,28 @@ export class CanvasStage {
   loadPreview(target: { srcdoc?: string; src?: string }): void {
     this.#hoverBox.hidden = true;
     if (target.srcdoc !== undefined) {
+      this.#expectedFrameOrigin = 'null';
+      this.#framePostTargetOrigin = '*';
+      this.#iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
       this.#iframe.removeAttribute('src');
       this.#iframe.srcdoc = target.srcdoc;
     } else if (target.src !== undefined) {
+      let isCrossOrigin = false;
+      let targetOrigin = 'null';
+      try {
+        const parsed = new URL(target.src, window.location.href);
+        isCrossOrigin = parsed.origin !== window.location.origin;
+        targetOrigin = parsed.origin;
+      } catch {
+        isCrossOrigin = false;
+      }
+      // Never grant allow-same-origin to a same-origin iframe (blocks access to parent storage/DOM).
+      this.#iframe.setAttribute(
+        'sandbox',
+        isCrossOrigin ? 'allow-scripts allow-same-origin allow-forms' : 'allow-scripts allow-forms',
+      );
+      this.#expectedFrameOrigin = isCrossOrigin ? targetOrigin : 'null';
+      this.#framePostTargetOrigin = isCrossOrigin ? targetOrigin : '*';
       this.#iframe.removeAttribute('srcdoc');
       this.#iframe.src = target.src;
     }
@@ -182,7 +204,7 @@ export class CanvasStage {
 
   #post(msg: BridgeHostToFrame): void {
     try {
-      this.#iframe.contentWindow?.postMessage(msg, '*');
+      this.#iframe.contentWindow?.postMessage(msg, this.#framePostTargetOrigin);
     } catch {
       /* iframe not ready */
     }
@@ -190,6 +212,7 @@ export class CanvasStage {
 
   #handleMessage(event: MessageEvent): void {
     if (event.source !== this.#iframe.contentWindow) return;
+    if (event.origin !== this.#expectedFrameOrigin) return;
     const data = event.data as BridgeFrameToHost | undefined;
     if (!data || data.channel !== 'meinter-bridge' || data.nonce !== this.#nonce) return;
 
@@ -248,4 +271,13 @@ export class CanvasStage {
     badge.style.top = rect.y < 22 ? '0px' : '-20px';
     box.hidden = false;
   }
+}
+
+function createNonce(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return `mi-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return `mi-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }

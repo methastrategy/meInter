@@ -7,10 +7,32 @@
  */
 
 import http from 'node:http';
+import https from 'node:https';
 import type { Duplex } from 'node:stream';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { resolveSafePath, validateLoopbackTargetUrl } from './security.ts';
+import { escapeHtmlAttr, resolveSafePath, validateLoopbackTargetUrl } from './security.ts';
+
+export const PROXY_SESSION_COOKIE = 'meinter_proxy_session';
+
+function buildUpstreamHeaders(
+  headers: http.IncomingHttpHeaders,
+  targetHost: string,
+  extra: Record<string, string> = {},
+): http.OutgoingHttpHeaders {
+  const out: http.OutgoingHttpHeaders = { ...headers, host: targetHost, ...extra };
+  delete out['x-meinter-token'];
+  if (typeof out.cookie === 'string') {
+    const filtered = out.cookie
+      .split(';')
+      .map((part) => part.trim())
+      .filter((part) => part && !part.startsWith(`${PROXY_SESSION_COOKIE}=`))
+      .join('; ');
+    if (filtered) out.cookie = filtered;
+    else delete out.cookie;
+  }
+  return out;
+}
 
 const MIME_MAP: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -89,7 +111,7 @@ function injectHtmlIds(source: string, filePath: string): string {
       const id = `${filePath.replace(/\\/g, '/')}:${line}:${col}`;
       const selfClosing = tagText.endsWith('/>') || VOID_TAGS.has(tag);
       const insertAt = selfClosing && source.slice(gt - 1, gt + 1) === '/>' ? gt - 1 : gt;
-      edits.push({ start: insertAt, end: insertAt, text: ` data-meinter-id="${id}"` });
+      edits.push({ start: insertAt, end: insertAt, text: ` data-meinter-id="${escapeHtmlAttr(id)}"` });
     }
     if (tag === 'script' || tag === 'style') {
       const rest = source.slice(gt + 1);
@@ -129,12 +151,20 @@ export async function serveStaticWorkspaceHtml(
   if (ext === '.html' || ext === '.htm') {
     const raw = data.toString('utf8');
     const injected = injectBridge(injectHtmlIds(raw, cleanRel), bridgeScript);
-    res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' });
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    });
     res.end(injected);
     return;
   }
 
-  res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' });
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
   res.end(data);
 }
 
@@ -146,17 +176,16 @@ export function proxyHttpToDevServer(
   bridgeScript: string,
 ): void {
   const target = validateLoopbackTargetUrl(targetBase);
-  const proxyReq = http.request(
+  const client = target.protocol === 'https:' ? https : http;
+  const proxyReq = client.request(
     {
       hostname: target.hostname,
       port: target.port || (target.protocol === 'https:' ? 443 : 80),
       method: req.method,
       path: upstreamPath,
-      headers: {
-        ...req.headers,
-        host: target.host,
+      headers: buildUpstreamHeaders(req.headers, target.host, {
         'accept-encoding': 'identity',
-      },
+      }),
     },
     (proxyRes) => {
       const headers = { ...proxyRes.headers };
@@ -172,20 +201,31 @@ export function proxyHttpToDevServer(
           const raw = Buffer.concat(chunks).toString('utf8');
           const injected = injectBridge(injectHtmlIds(raw, 'index.html'), bridgeScript);
           delete headers['content-length'];
-          res.writeHead(proxyRes.statusCode ?? 200, { ...headers, 'cache-control': 'no-store' });
+          res.writeHead(proxyRes.statusCode ?? 200, {
+            ...headers,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+          });
           res.end(injected);
         });
         return;
       }
 
-      res.writeHead(proxyRes.statusCode ?? 200, headers);
+      res.writeHead(proxyRes.statusCode ?? 200, {
+        ...headers,
+        'referrer-policy': 'no-referrer',
+      });
       proxyRes.pipe(res);
     },
   );
 
   proxyReq.on('error', (err) => {
-    res.writeHead(502, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: `Proxy upstream error: ${err.message}` }));
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `Proxy upstream error: ${err.message}` }));
+    } else {
+      res.destroy(err);
+    }
   });
 
   req.pipe(proxyReq);
@@ -198,15 +238,18 @@ export function proxyWebSocketUpgrade(
   targetBase: string,
 ): void {
   const target = validateLoopbackTargetUrl(targetBase);
-  const proxyReq = http.request({
+  const client = target.protocol === 'https:' ? https : http;
+  const proxyReq = client.request({
     hostname: target.hostname,
-    port: target.port || 80,
+    port: target.port || (target.protocol === 'https:' ? 443 : 80),
     method: 'GET',
     path: (req.url ?? '/').replace(/^\/proxy/, '') || '/',
-    headers: { ...req.headers, host: target.host },
+    headers: buildUpstreamHeaders(req.headers, target.host),
   });
 
   proxyReq.on('upgrade', (proxyRes, proxySocket, proxyHead) => {
+    socket.on('error', () => proxySocket.destroy());
+    proxySocket.on('error', () => socket.destroy());
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\n` +
         Object.entries(proxyRes.headers)

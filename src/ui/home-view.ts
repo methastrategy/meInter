@@ -123,20 +123,25 @@ export class HomeView {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'mi-template-card';
-      card.innerHTML = `
-        <div class="mi-template-wire">
-          <div style="display:flex;flex-direction:column;gap:6px;width:100%;padding:12px;">
-            <span style="display:inline-block;width:44px;height:8px;border-radius:99px;background:var(--accent-lime);opacity:.9;"></span>
-            <span style="display:block;width:80%;height:12px;border-radius:4px;background:var(--ink-primary);opacity:.75;"></span>
-            <span style="display:block;width:62%;height:8px;border-radius:4px;background:var(--ink-muted);opacity:.6;"></span>
-            <span style="display:inline-block;margin-top:4px;width:68px;height:18px;border-radius:5px;background:var(--accent-lime);"></span>
-          </div>
-        </div>
-        <div class="mi-template-meta">
-          <strong>${tpl.title}</strong>
-          <span>${tpl.subtitle}</span>
+      const wire = document.createElement('div');
+      wire.className = 'mi-template-wire';
+      wire.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:6px;width:100%;padding:12px;">
+          <span style="display:inline-block;width:44px;height:8px;border-radius:99px;background:var(--accent-lime);opacity:.9;"></span>
+          <span style="display:block;width:80%;height:12px;border-radius:4px;background:var(--ink-primary);opacity:.75;"></span>
+          <span style="display:block;width:62%;height:8px;border-radius:4px;background:var(--ink-muted);opacity:.6;"></span>
+          <span style="display:inline-block;margin-top:4px;width:68px;height:18px;border-radius:5px;background:var(--accent-lime);"></span>
         </div>
       `;
+      card.append(wire);
+      const meta = document.createElement('div');
+      meta.className = 'mi-template-meta';
+      const titleEl = document.createElement('strong');
+      titleEl.textContent = tpl.title;
+      const subEl = document.createElement('span');
+      subEl.textContent = tpl.subtitle;
+      meta.append(titleEl, subEl);
+      card.append(meta);
       card.addEventListener('click', () => this.#actions.onNewTemplate(tpl.id));
       grid.append(card);
     }
@@ -171,10 +176,11 @@ export class HomeView {
     for (const entry of recent) {
       const row = document.createElement('div');
       row.className = 'mi-recent-row';
-      row.innerHTML = `
-        <strong>${entry.name}</strong>
-        <span>${entry.mode === 'builder' ? 'Builder' : 'Code-First'} · ${entry.entryFile}</span>
-      `;
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = entry.name;
+      const metaEl = document.createElement('span');
+      metaEl.textContent = `${entry.mode === 'builder' ? 'Builder' : 'Code-First'} · ${entry.entryFile}`;
+      row.append(nameEl, metaEl);
       this.#recentList.append(row);
     }
   }

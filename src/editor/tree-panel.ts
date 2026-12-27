@@ -95,7 +95,12 @@ export class TreePanel {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'mi-block-btn';
-        btn.innerHTML = `<span class="mi-block-cat">${block.category}</span><strong>${block.label}</strong>`;
+        const cat = document.createElement('span');
+        cat.className = 'mi-block-cat';
+        cat.textContent = block.category;
+        const lbl = document.createElement('strong');
+        lbl.textContent = block.label;
+        btn.append(cat, lbl);
         btn.addEventListener('click', () => {
           this.#pendingBlockId = block.id;
           this.#callbacks.onInsertBlock(block);

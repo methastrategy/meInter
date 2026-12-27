@@ -26,20 +26,34 @@ export interface ConnectModalCallbacks {
 
 const DEFAULT_DAEMON_URL = 'http://127.0.0.1:5185';
 const DAEMON_SESSION_KEY = 'meinter.v2.daemon';
+// Keep the ephemeral bearer token in memory only (never persisted to web storage).
+let memoryDaemonToken = '';
 
 function loadSavedDaemon(): { baseUrl: string; token: string; rootDir: string; targetUrl: string } {
   try {
     const raw = sessionStorage.getItem(DAEMON_SESSION_KEY);
-    if (raw) return { baseUrl: DEFAULT_DAEMON_URL, token: '', rootDir: '', targetUrl: 'http://localhost:5173', ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<{ baseUrl: string; rootDir: string; targetUrl: string }>;
+      return {
+        baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : DEFAULT_DAEMON_URL,
+        token: memoryDaemonToken,
+        rootDir: typeof parsed.rootDir === 'string' ? parsed.rootDir : '',
+        targetUrl: typeof parsed.targetUrl === 'string' ? parsed.targetUrl : 'http://localhost:5173',
+      };
+    }
   } catch {
     /* ignore */
   }
-  return { baseUrl: DEFAULT_DAEMON_URL, token: '', rootDir: '', targetUrl: 'http://localhost:5173' };
+  return { baseUrl: DEFAULT_DAEMON_URL, token: memoryDaemonToken, rootDir: '', targetUrl: 'http://localhost:5173' };
 }
 
 function saveDaemon(val: { baseUrl: string; token: string; rootDir: string; targetUrl: string }): void {
+  memoryDaemonToken = val.token;
   try {
-    sessionStorage.setItem(DAEMON_SESSION_KEY, JSON.stringify(val));
+    sessionStorage.setItem(
+      DAEMON_SESSION_KEY,
+      JSON.stringify({ baseUrl: val.baseUrl, rootDir: val.rootDir, targetUrl: val.targetUrl }),
+    );
   } catch {
     /* ignore */
   }
@@ -94,7 +108,13 @@ export function openConnectModal(
         const card = document.createElement('button');
         card.type = 'button';
         card.className = `mi-tpl-card${selectedTemplate === tpl.id ? ' is-active' : ''}`;
-        card.innerHTML = `<strong>${tpl.title}</strong><span style="font-size:11px;color:var(--ink-secondary);">${tpl.subtitle}</span>`;
+        const title = document.createElement('strong');
+        title.textContent = tpl.title;
+        const subtitle = document.createElement('span');
+        subtitle.style.fontSize = '11px';
+        subtitle.style.color = 'var(--ink-secondary)';
+        subtitle.textContent = tpl.subtitle;
+        card.append(title, subtitle);
         card.addEventListener('click', () => {
           selectedTemplate = tpl.id;
           render();
@@ -125,7 +145,7 @@ export function openConnectModal(
     const form = document.createElement('div');
     form.className = 'mi-form-stack';
     const urlInp = inputField('Daemon URL (loopback)', saved.baseUrl, 'http://127.0.0.1:5185');
-    const tokInp = inputField('Daemon Token (from npm run daemon stdout)', saved.token, 'Paste ephemeral token');
+    const tokInp = inputField('Daemon Token (from npm run daemon stdout)', saved.token, 'Paste ephemeral token', 'password');
     const rootInp = inputField('Local Project Folder', saved.rootDir, 'd:\\path\\to\\your-app');
     const devInp = inputField('Dev Server URL (optional — for Vite/React HMR)', saved.targetUrl, 'http://localhost:5173');
 
@@ -190,13 +210,14 @@ export function openConnectModal(
   render();
 }
 
-function inputField(label: string, value: string, placeholder: string) {
+function inputField(label: string, value: string, placeholder: string, type: 'text' | 'password' = 'text') {
   const wrap = document.createElement('div');
   wrap.className = 'mi-field-group';
   const lbl = document.createElement('label');
   lbl.textContent = label;
   const input = document.createElement('input');
-  input.type = 'text';
+  input.type = type;
+  input.autocomplete = 'off';
   input.className = 'mi-insp-input';
   input.value = value;
   input.placeholder = placeholder;

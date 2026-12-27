@@ -21,6 +21,12 @@ const SKIP_HTML_TAGS = new Set([
   'html', 'head', 'meta', 'link', 'title', 'script', 'style', 'noscript', 'base', 'br', 'hr',
 ]);
 
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) =>
+    ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;',
+  );
+}
+
 /**
  * Injects `data-meinter-id="file:line:col"` onto HTML elements in memory.
  */
@@ -36,7 +42,7 @@ export function instrumentHtml(source: string, filePath: string): string {
     const insertAt = t.selfClosing && source.slice(t.openEnd - 2, t.openEnd) === '/>'
       ? t.openEnd - 2
       : t.openEnd - 1;
-    edits.push({ start: insertAt, end: insertAt, text: ` data-meinter-id="${id}"` });
+    edits.push({ start: insertAt, end: insertAt, text: ` data-meinter-id="${escapeHtmlAttr(id)}"` });
   }
 
   return applyRanges(source, edits);
@@ -63,7 +69,7 @@ export function instrumentJsxModule(source: string, filePath: string): string {
       );
       if (hasAttr) return;
       const id = formatSourceId(filePath, path.node.loc.start.line, path.node.loc.start.column + 1);
-      edits.push({ start: nameNode.end, end: nameNode.end, text: ` data-meinter-id="${id}"` });
+      edits.push({ start: nameNode.end, end: nameNode.end, text: ` data-meinter-id="${escapeHtmlAttr(id)}"` });
     },
   });
 
@@ -132,7 +138,7 @@ export function buildReactVfsSrcDoc(tsxSource: string, filePath: string, nonce: 
           edits.push({
             start: path.node.name.end,
             end: path.node.name.end,
-            text: ` data-meinter-id="${id}" data-meinter-cmode="${cmode}"`,
+            text: ` data-meinter-id="${escapeHtmlAttr(id)}" data-meinter-cmode="${cmode}"`,
           });
           for (const attr of path.node.attributes) {
             if (
@@ -151,7 +157,7 @@ export function buildReactVfsSrcDoc(tsxSource: string, filePath: string, nonce: 
       markup = transformed.slice(rootJsxStart, rootJsxEnd + delta);
     }
   } catch {
-    markup = `<pre class="p-6 text-rose-400 text-sm">Failed to parse ${filePath}</pre>`;
+    markup = `<pre class="p-6 text-rose-400 text-sm">Failed to parse ${escapeHtmlAttr(filePath)}</pre>`;
   }
 
   return `<!doctype html>

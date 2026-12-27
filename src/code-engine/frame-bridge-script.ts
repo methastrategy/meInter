@@ -4,12 +4,14 @@
  * optimistic inline style preview, and double-click inline text editing (commit on Enter/Blur).
  */
 
-export function getFrameBridgeScript(nonce: string): string {
+export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
   const safeNonce = JSON.stringify(nonce);
+  const safeHostOrigin = JSON.stringify(hostOrigin);
   return `(() => {
   if (window.__meinterBridgeInstalled) return;
   window.__meinterBridgeInstalled = true;
   const NONCE = ${safeNonce};
+  const HOST_ORIGIN = ${safeHostOrigin};
   const CHANNEL = 'meinter-bridge';
   let mode = 'select';
   let selectedId = null;
@@ -18,7 +20,7 @@ export function getFrameBridgeScript(nonce: string): string {
   let previewSavedStyles = new Map();
 
   function post(msg) {
-    window.parent.postMessage({ channel: CHANNEL, nonce: NONCE, ...msg }, '*');
+    window.parent.postMessage({ channel: CHANNEL, nonce: NONCE, ...msg }, HOST_ORIGIN);
   }
 
   function parseLoc(id) {
@@ -213,6 +215,8 @@ export function getFrameBridgeScript(nonce: string): string {
   window.addEventListener('resize', emitSelectedRect, { passive: true });
 
   window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
+    if (HOST_ORIGIN !== '*' && event.origin !== HOST_ORIGIN) return;
     const data = event.data;
     if (!data || data.channel !== CHANNEL || data.nonce !== NONCE) return;
     if (data.type === 'mi:mode') {
@@ -227,6 +231,7 @@ export function getFrameBridgeScript(nonce: string): string {
         post({ type: 'mi:select', node: nodeInfo(el) });
       }
     } else if (data.type === 'mi:preview-style') {
+      if (!data.styles || typeof data.styles !== 'object') return;
       const el = document.querySelector('[data-meinter-id="' + CSS.escape(data.id) + '"]');
       if (!el) return;
       if (!previewSavedStyles.has(data.id)) previewSavedStyles.set(data.id, el.getAttribute('style') || '');

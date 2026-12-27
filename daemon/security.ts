@@ -3,7 +3,7 @@
  * Zero external deps (Node 24 built-ins only).
  */
 
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 
@@ -17,9 +17,25 @@ export const DEFAULT_ALLOWED_ORIGINS = new Set<string>([
   'https://tauri.localhost',
 ]);
 
+function isWithinRoot(root: string, candidate: string): boolean {
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  return candidate === root || candidate.startsWith(prefix);
+}
+
+function findNearestExistingAncestor(target: string): string | null {
+  let current = target;
+  while (!existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+  return current;
+}
+
 /**
  * Resolves a workspace-relative path and guarantees it stays strictly inside `rootDir`.
- * Blocks null bytes, absolute paths, `..` traversal, and symlink escapes.
+ * Blocks null bytes, absolute paths, `..` traversal, and symlink escapes (including
+ * symlinked parent directories when creating new files).
  */
 export function resolveSafePath(rootDir: string, relPath: string, verifyRealpath = true): string {
   if (!relPath || relPath.includes('\0')) {
@@ -32,22 +48,25 @@ export function resolveSafePath(rootDir: string, relPath: string, verifyRealpath
 
   const rootResolved = path.resolve(rootDir);
   const targetResolved = path.resolve(rootResolved, normalizedRel);
-  const rootPrefix = rootResolved.endsWith(path.sep) ? rootResolved : rootResolved + path.sep;
 
-  if (targetResolved !== rootResolved && !targetResolved.startsWith(rootPrefix)) {
+  if (!isWithinRoot(rootResolved, targetResolved)) {
     throw new Error('Path traversal outside workspace root blocked');
   }
 
   if (verifyRealpath) {
     try {
       const realRoot = realpathSync(rootResolved);
-      const realTarget = realpathSync(targetResolved);
-      const realPrefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
-      if (realTarget !== realRoot && !realTarget.startsWith(realPrefix)) {
-        throw new Error('Symlink escape outside workspace root blocked');
+      const checkTarget = existsSync(targetResolved)
+        ? targetResolved
+        : findNearestExistingAncestor(path.dirname(targetResolved));
+      if (checkTarget) {
+        const realTarget = realpathSync(checkTarget);
+        if (!isWithinRoot(realRoot, realTarget)) {
+          throw new Error('Symlink escape outside workspace root blocked');
+        }
       }
     } catch (err) {
-      // Allow ENOENT for new files being created inside a validated root directory
+      // Allow ENOENT only if the workspace root itself does not exist yet
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
         throw err;
       }
@@ -55,6 +74,35 @@ export function resolveSafePath(rootDir: string, relPath: string, verifyRealpath
   }
 
   return targetResolved;
+}
+
+/**
+ * Parses an HTTP Cookie header into a key/value map without external deps.
+ */
+export function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Escapes HTML attribute special characters for safe in-memory attribute injection.
+ */
+export function escapeHtmlAttr(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) =>
+    ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;',
+  );
 }
 
 /**
