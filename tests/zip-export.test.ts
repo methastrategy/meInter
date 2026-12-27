@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { crc32, createZipArchive, prepareExportFiles } from '../src/code-engine/zip-export.js';
+import {
+  buildExportArchiveFiles,
+  crc32,
+  createZipArchive,
+  prepareExportFiles,
+} from '../src/code-engine/zip-export.js';
 import { computeRedlineGuides } from '../src/editor/canvas-stage.js';
 
 describe('zip-export (zero-dep PKZIP builder)', () => {
@@ -35,6 +40,57 @@ describe('zip-export (zero-dep PKZIP builder)', () => {
       'index.html': '<head><title>T</title></head>',
     });
     expect(viteExport['index.html']).not.toContain('@tailwindcss/browser@4');
+  });
+
+  it('builds offline export with bundled tailwind-v4.js, safe $ replacement, and binary assets', () => {
+    const runtime = 'console.log("$$&$1"); /* tailwind runtime */';
+    const files = buildExportArchiveFiles(
+      {
+        'index.html': '<head><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script></head><body>Hi</body>',
+      },
+      {
+        mode: 'offline',
+        tailwindRuntimeScript: runtime,
+        assets: [
+          { name: 'logo.svg', dataUrl: 'data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C%2Fsvg%3E' },
+          { name: '../traversal.png', bytes: new Uint8Array([1, 2, 3]) },
+          { name: 'dot.png', bytes: new Uint8Array([137, 80, 78, 71]) },
+        ],
+      },
+    );
+
+    expect(files['index.html']).toContain('<script src="./assets/tailwind-v4.js"></script>');
+    expect(files['index.html']).not.toContain('cdn.jsdelivr.net');
+    expect(files['assets/tailwind-v4.js']).toBe(runtime);
+    expect(files['assets/logo.svg']).toBeInstanceOf(Uint8Array);
+    expect(files['assets/dot.png']).toBeInstanceOf(Uint8Array);
+    expect(files['assets/traversal.png']).toBeUndefined();
+
+    // Ensure zip packaging succeeds with mixed string + Uint8Array assets
+    const zipBytes = createZipArchive(files);
+    const decoded = new TextDecoder().decode(zipBytes);
+    expect(decoded).toContain('assets/tailwind-v4.js');
+    expect(decoded).toContain('assets/dot.png');
+  });
+
+  it('builds vite-react export scaffolding package.json, vite.config.ts, and tsconfig.json when missing', () => {
+    const files = buildExportArchiveFiles(
+      {
+        'src/App.tsx': 'export function App() { return <div>Hi</div>; }',
+      },
+      {
+        mode: 'vite-react',
+        projectName: 'My Cool App!',
+      },
+    );
+
+    expect(files['src/App.tsx']).toContain('export function App');
+    expect(typeof files['package.json']).toBe('string');
+    const pkg = JSON.parse(files['package.json'] as string);
+    expect(pkg.name).toBe('my-cool-app');
+    expect(pkg.dependencies.react).toBeTruthy();
+    expect(files['vite.config.ts']).toContain('@meinter/vite-plugin');
+    expect(files['tsconfig.json']).toContain('"jsx": "react-jsx"');
   });
 });
 
