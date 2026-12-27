@@ -351,4 +351,56 @@ export class DaemonWorkspaceClient implements WorkspaceClient {
   async getPreviewContentAsync(nonce: string): Promise<{ src: string }> {
     return this.getPreviewContent(nonce);
   }
+
+  subscribeFileChanges(onChange: (ev: { path: string; kind: string; timestamp: number }) => void): () => void {
+    const ctrl = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch(`${this.#config.baseUrl}/api/events`, {
+          headers: { 'X-MeInter-Token': this.#config.token },
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (!ctrl.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const frames = buf.split('\n\n');
+          buf = frames.pop() ?? '';
+          for (const frame of frames) {
+            if (!frame.includes('event: file-change')) continue;
+            const dataLine = frame.split('\n').find((l) => l.startsWith('data: '));
+            if (!dataLine) continue;
+            try {
+              onChange(JSON.parse(dataLine.slice(6)) as { path: string; kind: string; timestamp: number });
+            } catch {
+              /* skip malformed frame */
+            }
+          }
+        }
+      } catch {
+        /* aborted or daemon disconnected */
+      }
+    })();
+    return () => ctrl.abort();
+  }
+
+  async pushSelection(selection: unknown): Promise<void> {
+    await fetch(`${this.#config.baseUrl}/api/selection`, {
+      method: 'POST',
+      headers: this.#headers(),
+      body: JSON.stringify(selection ?? {}),
+    }).catch(() => undefined);
+  }
+
+  async pushAuditReport(report: unknown): Promise<void> {
+    await fetch(`${this.#config.baseUrl}/api/audit-result`, {
+      method: 'POST',
+      headers: this.#headers(),
+      body: JSON.stringify(report ?? {}),
+    }).catch(() => undefined);
+  }
 }

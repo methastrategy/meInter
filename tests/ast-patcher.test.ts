@@ -7,9 +7,11 @@ import {
   duplicateJsxNode,
   insertHtmlBlock,
   insertJsxBlock,
+  inspectJsxProps,
   patchHtmlClasses,
   patchHtmlText,
   patchJsxClasses,
+  patchJsxProp,
   patchJsxText,
   reorderHtmlNode,
   reorderJsxNode,
@@ -139,5 +141,40 @@ export function Card() {
     const badJsx = reorderJsxNode(sampleTsx, 'src/Card.tsx', 4, 5, 5, 7, 'after');
     expect(badJsx.changed).toBe(false);
     expect(badJsx.skippedReason).toBe('root-element');
+  });
+
+  it('inspects and patches React JSX props (string, number, boolean, add, remove) and blocks dangerouslySetInnerHTML', () => {
+    const propsTsx = `export function Demo() {\n  return <Button variant='primary' size={16} disabled data-id={dynId}>Go</Button>;\n}\n`;
+    const props = inspectJsxProps(propsTsx, 'src/Demo.tsx', 2, 10);
+    expect(props.map((p) => `${p.name}:${p.kind}:${p.editable}`)).toEqual([
+      'variant:string:true',
+      'size:number:true',
+      'disabled:boolean:true',
+      'data-id:expression:false',
+    ]);
+
+    const strRes = patchJsxProp(propsTsx, 'src/Demo.tsx', 2, 10, 'variant', { kind: 'string', value: 'ghost' });
+    expect(strRes.changed).toBe(true);
+    expect(strRes.after).toContain("variant='ghost'");
+
+    const numRes = patchJsxProp(strRes.after, 'src/Demo.tsx', 2, 10, 'size', { kind: 'number', value: 24 });
+    expect(numRes.after).toContain('size={24}');
+
+    const boolOff = patchJsxProp(numRes.after, 'src/Demo.tsx', 2, 10, 'disabled', { kind: 'boolean', value: false });
+    expect(boolOff.after).toContain('disabled={false}');
+
+    const added = patchJsxProp(boolOff.after, 'src/Demo.tsx', 2, 10, 'aria-label', { kind: 'string', value: 'Submit' });
+    expect(added.after).toContain('aria-label="Submit"');
+
+    const removed = patchJsxProp(added.after, 'src/Demo.tsx', 2, 10, 'size', { kind: 'remove' });
+    expect(removed.after).not.toContain('size={24}');
+
+    const dynBlocked = patchJsxProp(propsTsx, 'src/Demo.tsx', 2, 10, 'data-id', { kind: 'string', value: 'x' });
+    expect(dynBlocked.changed).toBe(false);
+    expect(dynBlocked.skippedReason).toBe('dynamic-expression');
+
+    const dangerous = patchJsxProp(propsTsx, 'src/Demo.tsx', 2, 10, 'dangerouslySetInnerHTML', { kind: 'string', value: 'x' });
+    expect(dangerous.changed).toBe(false);
+    expect(dangerous.skippedReason).toBe('invalid-target');
   });
 });

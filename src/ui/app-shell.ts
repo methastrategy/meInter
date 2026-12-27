@@ -119,6 +119,7 @@ export class MeInterApp {
   #desktopStage: HTMLElement | null = null;
   #shortcutLayer: HTMLElement | null = null;
   #stageResizeObserver: ResizeObserver | null = null;
+  #unsubscribeWatch: (() => void) | null = null;
   #cleanups: Array<() => void> = [];
 
   constructor(container: HTMLElement) {
@@ -131,6 +132,9 @@ export class MeInterApp {
         this.#selectedNode = node;
         this.#treePanel.setSelectedId(node?.id ?? null);
         this.#inspector.setNode(node);
+        if (this.#client instanceof DaemonWorkspaceClient) {
+          void this.#client.pushSelection(node);
+        }
         void this.#syncCodeDrawer();
         this.#updateStatus();
       },
@@ -147,6 +151,9 @@ export class MeInterApp {
         const report = auditSnapshot(snapshot);
         this.#stage.setAuditSummary(report);
         this.#inspector.setAuditReport(report);
+        if (this.#client instanceof DaemonWorkspaceClient) {
+          void this.#client.pushAuditReport(report);
+        }
       },
       onOpenAuditTab: () => {
         this.#inspector.setTab('audit');
@@ -445,6 +452,8 @@ export class MeInterApp {
         const nativeClient = await TauriWorkspaceClient.pickAndOpen('code-first');
         if (!nativeClient) return;
         const snap = nativeClient.getSnapshot();
+        this.#unsubscribeWatch?.();
+        this.#unsubscribeWatch = null;
         this.#client = nativeClient;
         this.#activeFile = snap.entryFile;
         this.#history.clear();
@@ -471,6 +480,7 @@ export class MeInterApp {
         );
         const snap = daemon.getSnapshot();
         this.#client = daemon;
+        this.#bindDaemonWatcher(daemon);
         this.#activeFile = snap.entryFile;
         this.#history.clear();
         this.#latestDiff = '';
@@ -497,6 +507,7 @@ export class MeInterApp {
         );
         const snap = daemon.getSnapshot();
         this.#client = daemon;
+        this.#bindDaemonWatcher(daemon);
         this.#activeFile = snap.entryFile;
         this.#history.clear();
         this.#treePanel.setFiles(snap.files, this.#activeFile, false);
@@ -517,6 +528,8 @@ export class MeInterApp {
   }
 
   startVfsTemplate(templateId: BuilderTemplateId): void {
+    this.#unsubscribeWatch?.();
+    this.#unsubscribeWatch = null;
     this.#vfs.loadTemplate(templateId);
     this.#client = new VfsWorkspaceClient(this.#vfs);
     const snap = this.#client.getSnapshot();
@@ -1236,7 +1249,20 @@ export class MeInterApp {
     });
   }
 
+  #bindDaemonWatcher(daemon: DaemonWorkspaceClient): void {
+    this.#unsubscribeWatch?.();
+    this.#unsubscribeWatch = daemon.subscribeFileChanges((ev) => {
+      void this.#syncCodeDrawer();
+      if (!daemon.getSnapshot().targetUrl) {
+        this.#refreshPreview(true);
+      }
+      showToast(`Disk changed: ${ev.path}`, 'info');
+    });
+  }
+
   dispose(): void {
+    this.#unsubscribeWatch?.();
+    this.#unsubscribeWatch = null;
     this.#stage.dispose();
     this.#codeDrawer.dispose();
     for (const fn of this.#cleanups) fn();

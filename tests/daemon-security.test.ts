@@ -144,6 +144,37 @@ describe('daemon security boundaries', () => {
       // Unauthenticated WS upgrade must return 401
       const wsStatus = await rawUpgrade(port, '/proxy/');
       expect(wsStatus).toBe('HTTP 401');
+
+      // /api/events, /api/selection, /api/audit-result must reject unauthenticated requests
+      expect((await fetch(`${base}/api/events`)).status).toBe(401);
+      expect((await fetch(`${base}/api/selection`)).status).toBe(401);
+      expect((await fetch(`${base}/api/audit-result`)).status).toBe(401);
+
+      // Authenticated SSE /api/events streams fs.watch external disk changes
+      const sseController = new AbortController();
+      const sseRes = await fetch(`${base}/api/events`, {
+        headers: { 'X-MeInter-Token': token },
+        signal: sseController.signal,
+      });
+      expect(sseRes.status).toBe(200);
+      expect(sseRes.headers.get('content-type')).toContain('text/event-stream');
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let streamText = '';
+      const readUntil = async (needle: string, timeoutMs = 4000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!streamText.includes(needle) && Date.now() < deadline) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          streamText += decoder.decode(value, { stream: true });
+        }
+      };
+      await readUntil('event: ready');
+      expect(streamText).toContain('event: ready');
+      writeFileSync(path.join(workspace, 'index.html'), '<html><body><h1>External</h1></body></html>', 'utf8');
+      await readUntil('event: file-change');
+      sseController.abort();
+      expect(streamText).toContain('index.html');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

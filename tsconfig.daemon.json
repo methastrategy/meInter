@@ -15,6 +15,8 @@
     "skipLibCheck": true
   },
   "include": [
-    "daemon/**/*.ts"
+    "daemon/**/*.ts",
+    "plugins/**/*.ts",
+    "mcp/**/*.ts"
   ]
 }

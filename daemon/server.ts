@@ -11,6 +11,7 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,6 +120,76 @@ export function createDaemonServer(options: DaemonServerOptions = {}) {
   let activeWorkspace: ActiveWorkspace | null = null;
   let lastNonce = 'meinter-default';
   let lastHostOrigin = '*';
+  let lastSelection: Record<string, unknown> | null = null;
+  let lastAuditReport: Record<string, unknown> | null = null;
+  let watcher: FSWatcher | null = null;
+  const sseClients = new Set<http.ServerResponse>();
+  const selfWrites = new Map<string, number>();
+  const pendingWatchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function broadcastEvent(event: string, payload: unknown): void {
+    const chunk = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const client of sseClients) {
+      try {
+        if (!client.writableEnded) client.write(chunk);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
+
+  function stopWatcher(): void {
+    for (const timer of pendingWatchTimers.values()) clearTimeout(timer);
+    pendingWatchTimers.clear();
+    if (watcher) {
+      try { watcher.close(); } catch { /* ignore */ }
+      watcher = null;
+    }
+  }
+
+  function startWatcher(rootDir: string): void {
+    stopWatcher();
+    const shouldSkip = (rel: string) =>
+      rel.split('/').some((seg) => SKIP_DIRS.has(seg));
+
+    try {
+      watcher = watch(rootDir, { recursive: true }, (eventType, filename) => {
+        if (!filename) return;
+        const rel = String(filename).replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!rel || shouldSkip(rel)) return;
+        const writtenAt = selfWrites.get(rel);
+        if (writtenAt && Date.now() - writtenAt < 400) return;
+
+        const prev = pendingWatchTimers.get(rel);
+        if (prev) clearTimeout(prev);
+        pendingWatchTimers.set(rel, setTimeout(() => {
+          pendingWatchTimers.delete(rel);
+          broadcastEvent('file-change', {
+            correlationId: crypto.randomUUID(),
+            entryPoint: 'fs-watch',
+            path: rel,
+            kind: eventType,
+            timestamp: Date.now(),
+          });
+        }, 120));
+      });
+      watcher.on('error', () => stopWatcher());
+    } catch {
+      // Fallback gracefully on filesystems where recursive watch is unavailable
+      watcher = null;
+    }
+  }
+
+  const keepaliveTimer = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        if (!client.writableEnded) client.write(': keepalive\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 25000);
+  keepaliveTimer.unref?.();
 
   function isProxyAuthorized(req: http.IncomingMessage, providedToken: string | null | undefined): boolean {
     if (verifyToken(token, providedToken)) return true;
@@ -202,7 +273,7 @@ export function createDaemonServer(options: DaemonServerOptions = {}) {
 
     try {
       if (req.method === 'GET' && parsedUrl.pathname === '/api/health') {
-        sendJson(res, 200, { ok: true, version: '2.0.0', hasWorkspace: Boolean(activeWorkspace) }, origin);
+        sendJson(res, 200, { ok: true, version: '2.2.0', hasWorkspace: Boolean(activeWorkspace) }, origin);
         return;
       }
 
@@ -226,6 +297,9 @@ export function createDaemonServer(options: DaemonServerOptions = {}) {
           entryFile,
           name: path.basename(resolvedRoot),
         };
+        lastSelection = null;
+        lastAuditReport = null;
+        startWatcher(resolvedRoot);
         sendJson(res, 200, {
           mode,
           backend: 'daemon',
@@ -257,6 +331,9 @@ export function createDaemonServer(options: DaemonServerOptions = {}) {
         }
         const files = await listWorkspaceFiles(rootDir);
         activeWorkspace = { mode: 'builder', rootDir, entryFile, name };
+        lastSelection = null;
+        lastAuditReport = null;
+        startWatcher(rootDir);
         sendJson(res, 200, {
           mode: 'builder',
           backend: 'daemon',
@@ -287,6 +364,49 @@ export function createDaemonServer(options: DaemonServerOptions = {}) {
         return;
       }
 
+      if (req.method === 'GET' && parsedUrl.pathname === '/api/events') {
+        const sseHeaders: Record<string, string> = {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        };
+        if (origin && isAllowedOrigin(origin, allowedOrigins)) {
+          sseHeaders['Access-Control-Allow-Origin'] = origin;
+          sseHeaders['Access-Control-Allow-Headers'] = 'Content-Type, X-MeInter-Token';
+        }
+        res.writeHead(200, sseHeaders);
+        res.write(`event: ready\ndata: ${JSON.stringify({ correlationId: crypto.randomUUID(), entryPoint: 'fs-watch', watching: Boolean(watcher) })}\n\n`);
+        sseClients.add(res);
+        req.on('close', () => {
+          sseClients.delete(res);
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && parsedUrl.pathname === '/api/selection') {
+        sendJson(res, 200, { selection: lastSelection }, origin);
+        return;
+      }
+
+      if (req.method === 'POST' && parsedUrl.pathname === '/api/selection') {
+        const body = await readJsonBody(req);
+        lastSelection = body && Object.keys(body).length > 0 ? body : null;
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
+      if (req.method === 'GET' && parsedUrl.pathname === '/api/audit-result') {
+        sendJson(res, 200, { report: lastAuditReport }, origin);
+        return;
+      }
+
+      if (req.method === 'POST' && parsedUrl.pathname === '/api/audit-result') {
+        const body = await readJsonBody(req);
+        lastAuditReport = body && Object.keys(body).length > 0 ? body : null;
+        sendJson(res, 200, { ok: true }, origin);
+        return;
+      }
+
       if (req.method === 'POST' && parsedUrl.pathname === '/api/patch') {
         const body = await readJsonBody(req);
         const rel = String(body.file ?? '');
@@ -300,6 +420,8 @@ export function createDaemonServer(options: DaemonServerOptions = {}) {
             return;
           }
         }
+        const normalizedRel = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+        selfWrites.set(normalizedRel, Date.now());
         await writeFile(safe, after, 'utf8');
         sendJson(res, 200, { ok: true, file: rel }, origin);
         return;
@@ -328,6 +450,15 @@ export function createDaemonServer(options: DaemonServerOptions = {}) {
       return;
     }
     proxyWebSocketUpgrade(req, socket, head, activeWorkspace.targetUrl);
+  });
+
+  server.on('close', () => {
+    stopWatcher();
+    clearInterval(keepaliveTimer);
+    for (const client of sseClients) {
+      try { client.end(); } catch { /* ignore */ }
+    }
+    sseClients.clear();
   });
 
   return { server, token, proxySessionSecret, host, port };

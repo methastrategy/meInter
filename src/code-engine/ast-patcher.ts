@@ -450,6 +450,176 @@ export function reorderJsxNode(
   return makePatchResult(file, source, after);
 }
 
+export interface JsxPropEntry {
+  name: string;
+  kind: 'string' | 'number' | 'boolean' | 'expression' | 'spread';
+  value: string;
+  editable: boolean;
+}
+
+export type JsxPropPatchSpec =
+  | { kind: 'string'; value: string }
+  | { kind: 'number'; value: number }
+  | { kind: 'boolean'; value: boolean }
+  | { kind: 'remove' };
+
+const VALID_JSX_PROP_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
+const BLOCKED_JSX_PROPS = new Set(['dangerouslySetInnerHTML', '__proto__', 'constructor', 'prototype']);
+
+export function inspectJsxProps(source: string, file: string, line: number, col: number): JsxPropEntry[] {
+  const ast = parseJsx(source, file);
+  const out: JsxPropEntry[] = [];
+
+  traverse(ast, {
+    JSXOpeningElement(path) {
+      const loc = path.node.loc?.start;
+      if (!loc || loc.line !== line || loc.column + 1 !== col) return;
+      for (const attr of path.node.attributes) {
+        if (attr.type === 'JSXSpreadAttribute') {
+          const raw = attr.start != null && attr.end != null ? source.slice(attr.start, attr.end) : '{...}';
+          out.push({ name: raw, kind: 'spread', value: raw, editable: false });
+          continue;
+        }
+        const name = attr.name.type === 'JSXIdentifier'
+          ? attr.name.name
+          : `${attr.name.namespace.name}:${attr.name.name.name}`;
+        const val = attr.value;
+        if (!val) {
+          out.push({ name, kind: 'boolean', value: 'true', editable: !BLOCKED_JSX_PROPS.has(name) });
+        } else if (val.type === 'StringLiteral') {
+          out.push({ name, kind: 'string', value: val.value, editable: !BLOCKED_JSX_PROPS.has(name) });
+        } else if (val.type === 'JSXExpressionContainer') {
+          const expr = val.expression;
+          if (expr.type === 'NumericLiteral') {
+            out.push({ name, kind: 'number', value: String(expr.value), editable: !BLOCKED_JSX_PROPS.has(name) });
+          } else if (expr.type === 'BooleanLiteral') {
+            out.push({ name, kind: 'boolean', value: String(expr.value), editable: !BLOCKED_JSX_PROPS.has(name) });
+          } else if (expr.type === 'StringLiteral') {
+            out.push({ name, kind: 'string', value: expr.value, editable: !BLOCKED_JSX_PROPS.has(name) });
+          } else {
+            const raw = expr.start != null && expr.end != null ? source.slice(expr.start, expr.end) : '';
+            out.push({ name, kind: 'expression', value: raw, editable: false });
+          }
+        }
+      }
+      path.stop();
+    },
+  });
+
+  return out;
+}
+
+export function patchJsxProp(
+  source: string,
+  file: string,
+  line: number,
+  col: number,
+  propName: string,
+  spec: JsxPropPatchSpec,
+): PatchResult {
+  const cleanName = propName.trim();
+  if (!VALID_JSX_PROP_NAME_RE.test(cleanName) || BLOCKED_JSX_PROPS.has(cleanName)) {
+    return makePatchResult(file, source, source, 'invalid-target');
+  }
+
+  const ast = parseJsx(source, file);
+  let edit: TextRangeEdit | null = null;
+  let skipped: PatchResult['skippedReason'] = 'not-found';
+
+  traverse(ast, {
+    JSXOpeningElement(path) {
+      const loc = path.node.loc?.start;
+      if (!loc || loc.line !== line || loc.column + 1 !== col) return;
+      const attr = path.node.attributes.find(
+        (a) => a.type === 'JSXAttribute' && (
+          a.name.type === 'JSXIdentifier'
+            ? a.name.name === cleanName
+            : `${a.name.namespace.name}:${a.name.name.name}` === cleanName
+        ),
+      );
+
+      if (spec.kind === 'remove') {
+        if (!attr || attr.start == null || attr.end == null) {
+          skipped = 'no-op';
+          path.stop();
+          return;
+        }
+        let start = attr.start;
+        while (start > 0 && (source[start - 1] === ' ' || source[start - 1] === '\t')) start--;
+        edit = { start, end: attr.end, text: '' };
+        skipped = undefined;
+        path.stop();
+        return;
+      }
+
+      const formatVal = (quote: '"' | "'"): string => {
+        if (spec.kind === 'string') {
+          if (quote === "'" && !spec.value.includes("'")) return `'${spec.value}'`;
+          return JSON.stringify(spec.value);
+        }
+        if (spec.kind === 'number') {
+          if (!Number.isFinite(spec.value)) return '{0}';
+          return `{${spec.value}}`;
+        }
+        return `{${spec.value ? 'true' : 'false'}}`;
+      };
+
+      if (!attr) {
+        const insertAt = path.node.name.end;
+        if (insertAt == null) {
+          skipped = 'not-found';
+          path.stop();
+          return;
+        }
+        edit = { start: insertAt, end: insertAt, text: ` ${cleanName}=${formatVal('"')}` };
+        skipped = undefined;
+        path.stop();
+        return;
+      }
+
+      if (attr.type !== 'JSXAttribute' || attr.start == null || attr.end == null) {
+        skipped = 'dynamic-expression';
+        path.stop();
+        return;
+      }
+
+      let quote: '"' | "'" = '"';
+      if (attr.value) {
+        if (attr.value.type === 'StringLiteral') {
+          quote = (attr.value.extra?.raw as string | undefined)?.startsWith("'") ? "'" : '"';
+        } else if (attr.value.type === 'JSXExpressionContainer') {
+          const expr = attr.value.expression;
+          const isStaticExpr =
+            expr.type === 'NumericLiteral' ||
+            expr.type === 'BooleanLiteral' ||
+            expr.type === 'StringLiteral';
+          if (!isStaticExpr) {
+            skipped = 'dynamic-expression';
+            path.stop();
+            return;
+          }
+          if (expr.type === 'StringLiteral') {
+            quote = (expr.extra?.raw as string | undefined)?.startsWith("'") ? "'" : '"';
+          }
+        }
+      }
+
+      const nextAttr = `${cleanName}=${formatVal(quote)}`;
+      if (source.slice(attr.start, attr.end) === nextAttr) {
+        skipped = 'no-op';
+        path.stop();
+        return;
+      }
+      edit = { start: attr.start, end: attr.end, text: nextAttr };
+      skipped = undefined;
+      path.stop();
+    },
+  });
+
+  if (skipped || !edit) return makePatchResult(file, source, source, skipped ?? 'not-found');
+  return makePatchResult(file, source, applyRanges(source, [edit]));
+}
+
 export function inspectJsxClassMode(source: string, file: string, line: number, col: number): EditableClassMode {
   try {
     const ast = parseJsx(source, file);
