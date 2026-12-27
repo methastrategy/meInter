@@ -5,6 +5,16 @@
 
 import { twMerge } from 'tailwind-merge';
 
+export type BreakpointPrefix = '' | 'sm:' | 'md:' | 'lg:' | 'xl:';
+
+export const BREAKPOINT_PREFIXES: ReadonlyArray<{ id: BreakpointPrefix; label: string }> = [
+  { id: '', label: 'Base' },
+  { id: 'sm:', label: 'sm:' },
+  { id: 'md:', label: 'md:' },
+  { id: 'lg:', label: 'lg:' },
+  { id: 'xl:', label: 'xl:' },
+];
+
 export interface ParsedClassProps {
   display: 'block' | 'flex' | 'inline-flex' | 'grid' | 'hidden' | 'other';
   flexDirection: 'row' | 'col';
@@ -19,11 +29,18 @@ export interface ParsedClassProps {
   margin: { top: string; right: string; bottom: string; left: string };
   fontSize: string;
   fontWeight: string;
+  fontFamily: string;
+  leading: string;
+  tracking: string;
+  tabularNums: boolean;
   textAlign: string;
   textColor: string;
   bgColor: string;
   radius: string;
   border: string;
+  borderWidth: string;
+  borderColor: string;
+  shadow: string;
   opacity: string;
 }
 
@@ -58,8 +75,11 @@ export function mergeClasses(
   return twMerge([...filtered, ...cleanAdditions].join(' ')).trim();
 }
 
-export function extractClassTokens(className: string): ParsedClassProps {
-  const tokens = splitClasses(className);
+export function extractClassTokens(className: string, breakpoint: BreakpointPrefix = ''): ParsedClassProps {
+  const allTokens = splitClasses(className);
+  const tokens = breakpoint
+    ? allTokens.filter((t) => t.startsWith(breakpoint)).map((t) => t.slice(breakpoint.length))
+    : allTokens.filter((t) => !/^(?:sm|md|lg|xl|2xl):/.test(t));
   const props: ParsedClassProps = {
     display: 'other',
     flexDirection: 'row',
@@ -74,11 +94,18 @@ export function extractClassTokens(className: string): ParsedClassProps {
     margin: { top: '', right: '', bottom: '', left: '' },
     fontSize: '',
     fontWeight: '',
+    fontFamily: '',
+    leading: '',
+    tracking: '',
+    tabularNums: false,
     textAlign: '',
     textColor: '',
     bgColor: '',
     radius: '',
     border: '',
+    borderWidth: '',
+    borderColor: '',
+    shadow: '',
     opacity: '',
   };
 
@@ -151,11 +178,19 @@ export function extractClassTokens(className: string): ParsedClassProps {
       props.margin.bottom = t.slice(3);
     } else if (/^ml-(.+)$/.test(t)) {
       props.margin.left = t.slice(3);
-    } else if (/^text-(xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|\[.+\])$/.test(t)) {
+    } else if (/^text-(xs|sm|base|lg|[2-9]?xl)$/.test(t)) {
       props.fontSize = t;
     } else if (/^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/.test(t)) {
       props.fontWeight = t;
-    } else if (/^text-(left|center|right|justify)$/.test(t)) {
+    } else if (/^font-(sans|serif|mono|\[.+\])$/.test(t)) {
+      props.fontFamily = t;
+    } else if (/^leading-/.test(t)) {
+      props.leading = t;
+    } else if (/^tracking-/.test(t)) {
+      props.tracking = t;
+    } else if (t === 'tabular-nums') {
+      props.tabularNums = true;
+    } else if (/^text-(left|center|right|justify|start|end)$/.test(t)) {
       props.textAlign = t;
     } else if (/^text-/.test(t)) {
       props.textColor = t;
@@ -163,8 +198,14 @@ export function extractClassTokens(className: string): ParsedClassProps {
       props.bgColor = t;
     } else if (t === 'rounded' || t.startsWith('rounded-')) {
       props.radius = t;
-    } else if (t === 'border' || /^border-(0|2|4|8|none|solid|dashed|dotted|[a-z]+-\d+)/.test(t) || /^border-\[/.test(t)) {
+    } else if (t === 'border' || /^border-(0|2|4|8|none)$/.test(t)) {
+      props.borderWidth = t;
       props.border = props.border ? `${props.border} ${t}` : t;
+    } else if (/^border-(solid|dashed|dotted|[a-z]+-\d+|\[)/.test(t)) {
+      props.borderColor = t;
+      props.border = props.border ? `${props.border} ${t}` : t;
+    } else if (t === 'shadow' || /^shadow-/.test(t)) {
+      props.shadow = t;
     } else if (/^opacity-/.test(t)) {
       props.opacity = t;
     }
@@ -173,7 +214,39 @@ export function extractClassTokens(className: string): ParsedClassProps {
   return props;
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function scopeRemovalRule(rule: string | RegExp, breakpoint: BreakpointPrefix): string | RegExp {
+  if (!breakpoint) {
+    if (typeof rule === 'string') return rule;
+    const src = rule.source;
+    return src.startsWith('^') ? new RegExp(`^${src.slice(1)}`, rule.flags) : rule;
+  }
+  const esc = escapeRegExp(breakpoint);
+  if (typeof rule === 'string') return `${breakpoint}${rule}`;
+  const src = rule.source;
+  if (src.startsWith('^')) {
+    return new RegExp(`^${esc}${src.slice(1)}`, rule.flags);
+  }
+  return new RegExp(`${esc}${src}`, rule.flags);
+}
+
 export function classUpdateForControl(
+  controlKey: string,
+  value: string,
+  breakpoint: BreakpointPrefix = '',
+): { add: string[]; remove: (string | RegExp)[] } {
+  const base = classUpdateForBaseControl(controlKey, value);
+  if (!breakpoint) return base;
+  return {
+    add: base.add.map((tok) => `${breakpoint}${tok}`),
+    remove: base.remove.map((rule) => scopeRemovalRule(rule, breakpoint)),
+  };
+}
+
+function classUpdateForBaseControl(
   controlKey: string,
   value: string,
 ): { add: string[]; remove: (string | RegExp)[] } {
@@ -228,13 +301,21 @@ export function classUpdateForControl(
     case 'm':
       return { add: v ? [`m-${v}`] : [], remove: [/^m[xytrbl]?-/] };
     case 'fontSize':
-      return { add: v ? [v] : [], remove: [/^text-(xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|\[.+\])$/] };
+      return { add: v ? [v] : [], remove: [/^text-(xs|sm|base|lg|[2-9]?xl)$/] };
     case 'fontWeight':
       return { add: v ? [v] : [], remove: [/^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/] };
+    case 'fontFamily':
+      return { add: v ? [v] : [], remove: [/^font-(sans|serif|mono|\[.+\])$/] };
+    case 'leading':
+      return { add: v ? [v] : [], remove: [/^leading-/] };
+    case 'tracking':
+      return { add: v ? [v] : [], remove: [/^tracking-/] };
+    case 'tabularNums':
+      return v === 'on' ? { add: ['tabular-nums'], remove: [] } : { add: [], remove: ['tabular-nums'] };
     case 'textAlign':
-      return { add: v ? [v] : [], remove: [/^text-(left|center|right|justify)$/] };
+      return { add: v ? [v] : [], remove: [/^text-(left|center|right|justify|start|end)$/] };
     case 'textColor':
-      return { add: v ? [v] : [], remove: [/^text-(?!xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|left|center|right|justify)/] };
+      return { add: v ? [v] : [], remove: [/^text-(?!xs|sm|base|lg|xl|2xl|3xl|4xl|5xl|6xl|7xl|8xl|9xl|left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)/] };
     case 'bgColor':
       return { add: v ? [v] : [], remove: [/^bg-/] };
     case 'radius':
@@ -249,6 +330,8 @@ export function classUpdateForControl(
         add: v ? [v] : [],
         remove: [/^border-(?!0|2|4|8|none|solid|dashed|dotted)/],
       };
+    case 'shadow':
+      return { add: v ? [v] : [], remove: [/^shadow($|-)/] };
     case 'opacity':
       return { add: v ? [v] : [], remove: [/^opacity-/] };
     default:

@@ -1,18 +1,13 @@
 /**
- * Modular 4-Zone Frameless Darkroom Orchestrator (`MeInterApp` v2 — Code-First Edition).
- * Pure-TS `src/code-engine/` with lazy-loaded Babel AST patcher + isolated iframe `CanvasStage`
- * + `VfsWorkspaceClient` (static web safe) / `DaemonWorkspaceClient` (local repo Code-First).
+ * Modular 4-Zone Frameless Darkroom Orchestrator (`MeInterApp` v2.4 — Code-First Edition).
+ * Strict eager bundle discipline: heavy catalogs, CodeMirror 6, Style Shuffle, Audit Auto-Fix,
+ * Project Store, FsAccess, Asset Manager, ZIP Export, and AI/MCP Modal are all lazy-loaded.
  */
 
+import type { AiPatchOp, CssVarContextEntry } from '../code-engine/ai-assistant.js';
+import type { DesignSuggestion } from '../code-engine/audit-autofix.js';
 import { buildAiContext, formatAiContextMarkdown } from '../code-engine/ai-context.js';
 import { auditSnapshot } from '../code-engine/craft-auditor.js';
-import {
-  applyMotionToHtml,
-  compileMotion,
-  removeMotionFromHtml,
-  sanitizeCssIdent,
-  type MotionSpec,
-} from '../code-engine/motion-compiler.js';
 import {
   createUnifiedDiff,
   deleteHtmlNode,
@@ -23,21 +18,31 @@ import {
   reorderHtmlNode,
   scanHtmlOpenTags,
 } from '../code-engine/html-patcher.js';
-import { createZipArchive, prepareExportFiles } from '../code-engine/zip-export.js';
 import { CommandHistory } from '../code-engine/history.js';
-import { getStarterTemplate, type BlockPaletteItem } from '../code-engine/templates.js';
+import type { LibraryTemplateSpec } from '../code-engine/library-catalog.js';
+import {
+  applyMotionToHtml,
+  compileMotion,
+  removeMotionFromHtml,
+  sanitizeCssIdent,
+  type MotionSpec,
+} from '../code-engine/motion-compiler.js';
+import { getStarterTemplate } from '../code-engine/templates.js';
 import {
   detectFileKind,
   parseSourceId,
+  type AuditFinding,
+  type AuditReport,
   type BuilderTemplateId,
   type EditorToolMode,
   type SelectedNodeInfo,
   type ViewportPresetId,
 } from '../code-engine/types.js';
 import { VirtualWorkspace } from '../code-engine/vfs.js';
-import { CanvasStage } from '../editor/canvas-stage.js';
+import type { AiPatchPreviewItem } from '../editor/ai-modal.js';
+import type { AssetItem, AssetUploadPayload } from '../editor/asset-manager.js';
+import { CanvasStage, VIEWPORT_WIDTHS } from '../editor/canvas-stage.js';
 import { CodeDrawer } from '../editor/code-drawer.js';
-import { openConnectModal } from '../editor/connect-modal.js';
 import { CodeInspectorPanel } from '../editor/inspector-panel.js';
 import { TreePanel } from '../editor/tree-panel.js';
 import {
@@ -47,7 +52,7 @@ import {
   type WorkspaceClient,
 } from '../engine/workspace-client.js';
 import { createActivityRail, type WorkspaceRoute } from './activity-rail.js';
-import { openCommandPalette, type PaletteCommand } from './command-palette.js';
+import type { PaletteCommand } from './command-palette.js';
 import {
   applyDesktopStageScale,
   createDesktopTaskbar,
@@ -55,9 +60,14 @@ import {
   isTauriEnv,
   type TaskbarHandle,
 } from './desktop-stage.js';
-import { createHeaderBar, type HeaderBarHandle, type MenuEntry } from './header-bar.js';
+import {
+  createHeaderBar,
+  type HeaderBarHandle,
+  type MenuEntry,
+  type ShuffleAxisLocks,
+} from './header-bar.js';
 import { HomeView, recordRecentWorkspace } from './home-view.js';
-import { showToast } from './modals.js';
+import { openModal, showToast } from './modals.js';
 import {
   applyPaneLayoutVars,
   attachDockResizer,
@@ -65,7 +75,6 @@ import {
   savePaneLayout,
   type PaneLayoutPrefs,
 } from './pane-resizers.js';
-import { createShortcutsView } from './shortcuts-view.js';
 import { createStatusBar } from './status-bar.js';
 import {
   createDesktopShortcutLayer,
@@ -74,12 +83,44 @@ import {
 } from './window-chrome.js';
 
 let jsxPatcherPromise: Promise<typeof import('../code-engine/ast-patcher.js')> | null = null;
-
 function loadJsxPatcher() {
-  if (!jsxPatcherPromise) {
-    jsxPatcherPromise = import('../code-engine/ast-patcher.js');
-  }
+  if (!jsxPatcherPromise) jsxPatcherPromise = import('../code-engine/ast-patcher.js');
   return jsxPatcherPromise;
+}
+
+let cssPatcherPromise: Promise<typeof import('../code-engine/css-patcher.js')> | null = null;
+function loadCssPatcher() {
+  if (!cssPatcherPromise) cssPatcherPromise = import('../code-engine/css-patcher.js');
+  return cssPatcherPromise;
+}
+
+let autoFixPromise: Promise<typeof import('../code-engine/audit-autofix.js')> | null = null;
+function loadAutoFix() {
+  if (!autoFixPromise) autoFixPromise = import('../code-engine/audit-autofix.js');
+  return autoFixPromise;
+}
+
+let projectStorePromise: Promise<typeof import('../code-engine/project-store.js')> | null = null;
+function loadProjectStore() {
+  if (!projectStorePromise) projectStorePromise = import('../code-engine/project-store.js');
+  return projectStorePromise;
+}
+
+let shuffleModulePromise: Promise<typeof import('../code-engine/style-shuffle.js')> | null = null;
+function loadShuffleModule() {
+  if (!shuffleModulePromise) shuffleModulePromise = import('../code-engine/style-shuffle.js');
+  return shuffleModulePromise;
+}
+
+interface ScopedCssVar extends CssVarContextEntry {
+  file: string;
+  scope: string;
+  line: number;
+  col: number;
+  valueStart: number;
+  valueEnd: number;
+  declStart: number;
+  declEnd: number;
 }
 
 export class MeInterApp {
@@ -100,7 +141,8 @@ export class MeInterApp {
   readonly #workbenchEl = document.createElement('div');
   readonly #centerColumn = document.createElement('div');
   readonly #diffFullView = document.createElement('section');
-  readonly #shortcutsView = createShortcutsView();
+  readonly #shortcutsView = document.createElement('section');
+  #shortcutsLoaded = false;
   readonly #leftDock = document.createElement('aside');
   readonly #rightDock = document.createElement('aside');
   readonly #leftResizer = document.createElement('div');
@@ -111,13 +153,13 @@ export class MeInterApp {
   #activeFile = 'index.html';
   #selectedNode: SelectedNodeInfo | null = null;
   #latestDiff = '';
+  #latestAuditReport: AuditReport | null = null;
+  #cssVars: ScopedCssVar[] = [];
   #dirty = false;
   #previewSeq = 0;
   #drawerSeq = 0;
+  #shuffleDeck: import('../code-engine/style-shuffle.js').StyleShuffleDeck | null = null;
   #taskbar: TaskbarHandle | null = null;
-  #desktopViewport: HTMLElement | null = null;
-  #desktopStage: HTMLElement | null = null;
-  #shortcutLayer: HTMLElement | null = null;
   #stageResizeObserver: ResizeObserver | null = null;
   #unsubscribeWatch: (() => void) | null = null;
   #cleanups: Array<() => void> = [];
@@ -135,6 +177,7 @@ export class MeInterApp {
         if (this.#client instanceof DaemonWorkspaceClient) {
           void this.#client.pushSelection(node);
         }
+        void this.#syncSelectedNodeExtras(node);
         void this.#syncCodeDrawer();
         this.#updateStatus();
       },
@@ -149,8 +192,10 @@ export class MeInterApp {
       },
       onAuditData: (snapshot) => {
         const report = auditSnapshot(snapshot);
+        this.#latestAuditReport = report;
         this.#stage.setAuditSummary(report);
         this.#inspector.setAuditReport(report);
+        if (this.#selectedNode) void this.#syncDesignAdvisor(this.#selectedNode);
         if (this.#client instanceof DaemonWorkspaceClient) {
           void this.#client.pushAuditReport(report);
         }
@@ -169,6 +214,7 @@ export class MeInterApp {
           .catch(() => showToast('Clipboard unavailable', 'error'));
       },
       onRevert: () => void this.#undo(),
+      onSaveSource: (file, content) => void this.#handleCodeDrawerSave(file, content),
       onToggle: (open) => {
         if (open) void this.#syncCodeDrawer();
       },
@@ -202,14 +248,24 @@ export class MeInterApp {
             showToast(err instanceof Error ? err.message : 'Failed to open page', 'error');
           }
         }
-        this.#treePanel.setFiles(this.#client?.getSnapshot().files ?? [], path, isVfs);
+        this.#treePanel.setFiles(this.#client?.getSnapshot().files ?? [], path, this.#canCrudFiles());
         void this.#syncCodeDrawer();
         this.#updateStatus();
       },
-      onCreatePage: (name) => this.#createPage(name),
-      onRenameFile: (oldPath, newName) => this.#renameFile(oldPath, newName),
-      onDeleteFile: (path) => this.#deleteFile(path),
-      onExportZip: () => void this.#exportZip(),
+      onCreatePage: (name) => void this.#createPage(name),
+      onRenameFile: (oldPath, newName) => void this.#renameFile(oldPath, newName),
+      onDeleteFile: (path) => void this.#deleteFile(path),
+      onExportZip: () => this.#openExportModal(),
+      onUploadAsset: (asset) => this.#handleUploadAsset(asset),
+      onDeleteAsset: (asset) => this.#handleDeleteAsset(asset),
+      onInsertAssetImage: (asset) => void this.#handleInsertAssetImage(asset),
+      onCopyAssetPath: (rel) => {
+        void navigator.clipboard
+          ?.writeText(rel)
+          .then(() => showToast(`Copied ${rel}`, 'success'))
+          .catch(() => showToast('Clipboard unavailable', 'error'));
+      },
+      onAssetError: (msg) => showToast(msg, 'error'),
     });
 
     this.#inspector = new CodeInspectorPanel({
@@ -243,16 +299,23 @@ export class MeInterApp {
         this.#stage.setMode('select');
         this.#header.setActiveTool('select');
       },
+      onAutoFixFinding: (finding) => void this.#applyAutoFix(finding),
+      onApplySuggestion: (suggestion) => void this.#applySuggestion(suggestion),
+      onPatchCssVar: (file, name, value, scope) => void this.#patchCssVar(file, name, value, scope),
+      onPatchJsxProp: (name, kind, value) => void this.#patchJsxProp(name, kind, value),
     });
 
     const fileMenu: MenuEntry[] = [
       { id: 'home', label: 'Home & Starters', action: () => this.navigate('home') },
-      { id: 'new-html', label: 'New HTML + Tailwind Hero', action: () => this.startVfsTemplate('html-hero') },
-      { id: 'new-react', label: 'New React + Tailwind Card', action: () => this.startVfsTemplate('react-card') },
-      { id: 'attach-repo', label: 'Attach Existing Repo…', shortcut: 'Ctrl+O', action: () => this.#openConnect('attach') },
+      { id: 'new-html', label: 'New HTML + Tailwind Hero', action: () => this.#guardSwitch(() => this.startVfsTemplate('html-hero')) },
+      { id: 'new-react', label: 'New React + Tailwind Card', action: () => this.#guardSwitch(() => this.startVfsTemplate('react-card')) },
+      { id: 'open-folder', label: 'Open Local Folder…', action: () => void this.#openLocalFolder() },
+      { id: 'attach-repo', label: 'Attach Daemon…', shortcut: 'Ctrl+O', action: () => this.#openConnect('attach') },
       { id: 'div-1', label: '', divider: true },
+      { id: 'save-project', label: 'Save Snapshot to Library', action: () => void this.#saveCurrentProjectSnapshot() },
       { id: 'download-file', label: 'Download Active File', shortcut: 'Ctrl+S', action: () => void this.#downloadActiveFile() },
-      { id: 'export-zip', label: 'Export Project ZIP', action: () => void this.#exportZip() },
+      { id: 'export-zip', label: 'Export Project ZIP…', action: () => this.#openExportModal() },
+      { id: 'ai-modal', label: 'AI & MCP Studio…', action: () => void this.#openAiStudio('mcp') },
       { id: 'copy-ai', label: 'Copy AI Context', shortcut: 'Ctrl+Shift+C', action: () => void this.#copyAiContext() },
     ];
 
@@ -260,6 +323,7 @@ export class MeInterApp {
       { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z', action: () => void this.#undo() },
       { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Shift+Z', action: () => void this.#redo() },
       { id: 'div-2', label: '', divider: true },
+      { id: 'shuffle', label: 'Style Shuffle', shortcut: 'R', action: () => void this.#shuffleStyle(this.#header.getShuffleLocks()) },
       { id: 'duplicate', label: 'Duplicate Element', shortcut: 'Ctrl+D', action: () => void this.#duplicateSelected() },
       { id: 'delete', label: 'Delete Element', shortcut: 'Del', action: () => void this.#deleteSelected() },
       { id: 'drawer', label: 'Toggle Code & Diff Drawer', shortcut: 'Ctrl+`', action: () => this.#codeDrawer.toggle() },
@@ -276,6 +340,10 @@ export class MeInterApp {
       onRedo: () => void this.#redo(),
       onOpenPalette: () => this.openPalette(),
       onCopyAiContext: () => void this.#copyAiContext(),
+      onOpenAiModal: () => void this.#openAiStudio('mcp'),
+      onShuffleNext: (locks) => void this.#shuffleStyle(locks),
+      onShufflePrev: () => void this.#shuffleNavigate('prev'),
+      onShuffleRedo: () => void this.#shuffleNavigate('next'),
       onMinimize: () => this.#handleMinimize(),
       onToggleMaximize: () => void this.#windowChrome.toggleMaximize(),
       onClose: () => void this.#windowChrome.close(),
@@ -287,9 +355,26 @@ export class MeInterApp {
     });
 
     this.#homeView = new HomeView({
-      onNewTemplate: (tpl) => this.startVfsTemplate(tpl),
+      onNewTemplate: (tplId, spec) => this.#guardSwitch(() => this.startVfsTemplate(tplId, spec)),
       onAttachRepo: () => this.#openConnect('attach'),
+      onOpenLocalFolder: () => void this.#openLocalFolder(),
       onResumeActive: () => this.navigate('editor'),
+      onOpenProject: (id) => this.#guardSwitch(() => void this.#openSavedProject(id)),
+      onDuplicateProject: (id) => void this.#duplicateSavedProject(id),
+      onRenameProject: (id, name) => void this.#renameSavedProject(id, name),
+      onDeleteProject: (id) => void this.#deleteSavedProject(id),
+      onPreviewTemplate: async (spec) => {
+        const entry = spec.entryFile;
+        const src = spec.files[entry] ?? '';
+        const { loadTailwindBrowserRuntime } = await import('../code-engine/tailwind-runtime.js');
+        const tw = await loadTailwindBrowserRuntime().catch(() => undefined);
+        const { buildHtmlSrcDoc } = await import('../code-engine/instrumentation.js');
+        if (spec.kind === 'react') {
+          const { buildReactVfsSrcDoc } = await import('../code-engine/instrumentation-jsx.js');
+          return buildReactVfsSrcDoc(src, entry, 'preview-only', tw);
+        }
+        return buildHtmlSrcDoc(src, entry, 'preview-only', tw);
+      },
       hasActiveWorkspace: () => this.#client !== null,
       getActiveLabel: () => this.#client?.getSnapshot().name ?? 'Workspace',
     });
@@ -298,19 +383,240 @@ export class MeInterApp {
     this.#setupWindowing();
     this.#bindGlobalShortcuts();
 
-    // Auto-restore saved VFS session if present, else show Home
     if (this.#vfs.restore()) {
       this.#client = new VfsWorkspaceClient(this.#vfs);
       this.#activeFile = this.#vfs.entryFile;
       this.#refreshPreview();
+      this.#syncAssetsToTree();
       this.#homeView.refresh();
     }
+
+    void this.#bootstrapProjectStore();
 
     this.#header.setActiveTool('select');
     this.#header.setActiveViewport('desktop');
     this.#header.setUndoRedoState(false, false);
     this.navigate('home');
     this.#updateStatus();
+  }
+
+  #canCrudFiles(): boolean {
+    if (!this.#client) return false;
+    return this.#client.backend === 'vfs' || typeof this.#client.createFile === 'function';
+  }
+
+  async #bootstrapProjectStore(): Promise<void> {
+    try {
+      const store = await loadProjectStore();
+      await store.migrateLegacyVfs();
+      const projects = await store.listProjects();
+      this.#homeView.setProjects(projects);
+    } catch {
+      /* fallback quietly to legacy recent list */
+    }
+  }
+
+  async #refreshProjectList(): Promise<void> {
+    try {
+      const store = await loadProjectStore();
+      this.#homeView.setProjects(await store.listProjects());
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async #saveCurrentProjectSnapshot(): Promise<void> {
+    if (!this.#client || this.#client.backend !== 'vfs') {
+      showToast('Local folders save directly to disk', 'info');
+      return;
+    }
+    try {
+      const store = await loadProjectStore();
+      const snap = this.#client.getSnapshot();
+      const now = Date.now();
+      const id = this.#vfs.projectId ?? `proj-${now.toString(36)}`;
+      this.#vfs.setProjectId(id);
+      await store.saveProject({
+        id,
+        name: snap.name,
+        entryFile: this.#vfs.entryFile,
+        files: this.#vfs.getAllFiles(),
+        assets: this.#vfs.getAssetsRecord(),
+        createdAt: now,
+        updatedAt: now,
+      });
+      this.#dirty = false;
+      this.#header.setTitle(snap.name, false);
+      await this.#refreshProjectList();
+      showToast(`Saved "${snap.name}" to library`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save project', 'error');
+    }
+  }
+
+  async #openSavedProject(id: string): Promise<void> {
+    try {
+      const store = await loadProjectStore();
+      const proj = await store.loadProject(id);
+      if (!proj) {
+        showToast('Project not found in library', 'error');
+        return;
+      }
+      this.#unsubscribeWatch?.();
+      this.#unsubscribeWatch = null;
+      this.#vfs.loadFromMap(proj.name, proj.entryFile, proj.files, {
+        projectId: proj.id,
+        assets: proj.assets,
+      });
+      this.#client = new VfsWorkspaceClient(this.#vfs);
+      this.#activeFile = proj.entryFile;
+      this.#resetEditorState(proj.name, 'builder', true);
+      this.navigate('editor');
+      this.#refreshPreview();
+      this.#syncAssetsToTree();
+      void this.#syncCssVariables();
+      void this.#syncCodeDrawer();
+      showToast(`Opened "${proj.name}"`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to open project', 'error');
+    }
+  }
+
+  async #duplicateSavedProject(id: string): Promise<void> {
+    try {
+      const store = await loadProjectStore();
+      await store.duplicateProject(id);
+      await this.#refreshProjectList();
+      showToast('Duplicated project', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to duplicate project', 'error');
+    }
+  }
+
+  async #renameSavedProject(id: string, name: string): Promise<void> {
+    try {
+      const store = await loadProjectStore();
+      await store.renameProject(id, name);
+      await this.#refreshProjectList();
+      showToast(`Renamed to "${name}"`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to rename project', 'error');
+    }
+  }
+
+  async #deleteSavedProject(id: string): Promise<void> {
+    try {
+      const store = await loadProjectStore();
+      await store.deleteProject(id);
+      await this.#refreshProjectList();
+      showToast('Deleted project from library', 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete project', 'error');
+    }
+  }
+
+  #guardSwitch(proceed: () => void): void {
+    if (!this.#dirty || !this.#client) {
+      proceed();
+      return;
+    }
+    const body = document.createElement('p');
+    body.style.margin = '0';
+    body.style.fontSize = '12.5px';
+    body.style.color = 'var(--ink-secondary)';
+    body.textContent = `You have unsaved changes in "${this.#client.getSnapshot().name}". Save a snapshot before switching?`;
+
+    const foot = document.createElement('div');
+    foot.style.display = 'flex';
+    foot.style.justifyContent = 'flex-end';
+    foot.style.gap = '8px';
+
+    const modal = openModal({ title: 'Unsaved Changes', size: 'sm', body, footer: foot });
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'mi-btn mi-btn-ghost';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', () => modal.close());
+
+    const discardBtn = document.createElement('button');
+    discardBtn.type = 'button';
+    discardBtn.className = 'mi-btn mi-btn-secondary mi-btn-danger';
+    discardBtn.textContent = 'Discard';
+    discardBtn.addEventListener('click', () => {
+      modal.close();
+      proceed();
+    });
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'mi-btn mi-btn-primary';
+    saveBtn.textContent = 'Save & Switch';
+    saveBtn.addEventListener('click', async () => {
+      await this.#saveCurrentProjectSnapshot();
+      modal.close();
+      proceed();
+    });
+
+    foot.append(cancelBtn, discardBtn, saveBtn);
+  }
+
+  async #openLocalFolder(): Promise<void> {
+    if (isTauriEnv()) {
+      const nativeClient = await TauriWorkspaceClient.pickAndOpen('code-first');
+      if (!nativeClient) return;
+      this.#activateExternalClient(nativeClient);
+      return;
+    }
+    const { FsAccessWorkspaceClient, isFsAccessSupported } = await import('../engine/fs-access-client.js');
+    if (!isFsAccessSupported()) {
+      showToast('Use Chrome / Edge / Arc for zero-CLI folder open, or attach the daemon.', 'info');
+      this.#openConnect('attach');
+      return;
+    }
+    try {
+      const fsClient = await FsAccessWorkspaceClient.pickAndOpen('code-first');
+      if (!fsClient) return;
+      this.#activateExternalClient(fsClient as unknown as WorkspaceClient);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      showToast(err instanceof Error ? err.message : 'Failed to open folder', 'error');
+    }
+  }
+
+  #activateExternalClient(client: WorkspaceClient): void {
+    const snap = client.getSnapshot();
+    this.#unsubscribeWatch?.();
+    this.#unsubscribeWatch = null;
+    this.#client = client;
+    this.#activeFile = snap.entryFile;
+    this.#resetEditorState(snap.name, snap.mode, this.#canCrudFiles());
+    recordRecentWorkspace({ id: `local:${snap.rootDir ?? snap.name}`, name: snap.name, mode: snap.mode, entryFile: snap.entryFile });
+    this.navigate('editor');
+    this.#refreshPreview(false);
+    void this.#syncCssVariables();
+    void this.#syncCodeDrawer();
+    showToast(`Opened ${snap.name}`, 'success');
+  }
+
+  #resetEditorState(name: string, mode: 'builder' | 'code-first', canCrud: boolean): void {
+    this.#selectedNode = null;
+    this.#latestDiff = '';
+    this.#latestAuditReport = null;
+    this.#dirty = false;
+    this.#history.clear();
+    this.#header.setUndoRedoState(false, false);
+    this.#header.setModeBadge(mode);
+    this.#header.setTitle(name, false);
+    this.#treePanel.setFiles(this.#client?.getSnapshot().files ?? [], this.#activeFile, canCrud);
+    this.#stage.clearSelection();
+    this.#stage.setAuditSummary(null);
+    this.#treePanel.setSelectedId(null);
+    this.#inspector.setNode(null);
+    this.#inspector.setDiff('');
+    this.#inspector.setAuditReport(null);
+    this.#inspector.setSuggestions([]);
+    this.#inspector.setJsxProps([]);
   }
 
   #mountLayout(): void {
@@ -398,7 +704,6 @@ export class MeInterApp {
       return;
     }
 
-    // Full-viewport 1:1 web mode by default; virtual 1920x1080 desktop monitor is opt-in via `?desktop-sim=1`.
     if (!isDesktopSimEnabled()) {
       this.#appEl.classList.add('is-full-viewport');
       this.#header.setWindowControlsVisible(false);
@@ -418,8 +723,6 @@ export class MeInterApp {
     stage.append(this.#shortcutLayer, this.#appEl, this.#taskbar.element);
     viewport.append(stage);
     this.#container.append(viewport);
-    this.#desktopViewport = viewport;
-    this.#desktopStage = stage;
 
     this.#windowChrome.bind({
       shell: this.#appEl,
@@ -441,37 +744,44 @@ export class MeInterApp {
     });
   }
 
+  #shortcutLayer: HTMLElement | null = null;
+
   #handleMinimize(): void {
     void this.#windowChrome.minimize();
   }
 
   #openConnect(tab: 'builder' | 'attach'): void {
+    void import('../editor/connect-modal.js').then(({ openConnectModal }) => {
     openConnectModal(tab, {
-      onNewVfsProject: (tpl) => this.startVfsTemplate(tpl),
+      onNewVfsProject: (tpl) => this.#guardSwitch(() => this.startVfsTemplate(tpl)),
       onOpenNativeFolder: async () => {
         const nativeClient = await TauriWorkspaceClient.pickAndOpen('code-first');
         if (!nativeClient) return;
-        const snap = nativeClient.getSnapshot();
-        this.#unsubscribeWatch?.();
-        this.#unsubscribeWatch = null;
-        this.#client = nativeClient;
+        this.#activateExternalClient(nativeClient);
+      },
+      onOpenWebFolder: async () => {
+        await this.#openLocalFolder();
+      },
+      onStartEmbeddedDaemon: async ({ rootDir, targetUrl }) => {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const info = await invoke<{ baseUrl: string; token: string }>('start_embedded_daemon', {
+          rootDir,
+          targetUrl: targetUrl ?? null,
+        });
+        const daemon = await DaemonWorkspaceClient.openRepo(
+          { baseUrl: info.baseUrl, token: info.token },
+          { mode: 'code-first', rootDir, targetUrl },
+        );
+        this.#client = daemon;
+        this.#bindDaemonWatcher(daemon);
+        const snap = daemon.getSnapshot();
         this.#activeFile = snap.entryFile;
-        this.#history.clear();
-        this.#latestDiff = '';
-        this.#dirty = false;
-        this.#selectedNode = null;
-        this.#stage.clearSelection();
-        this.#treePanel.setSelectedId(null);
-        this.#inspector.setNode(null);
-        this.#inspector.setDiff('');
-        recordRecentWorkspace({ id: `local:${snap.rootDir}`, name: snap.name, mode: snap.mode, entryFile: snap.entryFile });
-        this.#treePanel.setFiles(snap.files, this.#activeFile, false);
-        this.#header.setModeBadge(snap.mode);
-        this.#header.setTitle(snap.name, false);
+        this.#resetEditorState(snap.name, snap.mode, false);
         this.navigate('editor');
-        this.#refreshPreview(false);
+        this.#refreshPreview();
+        void this.#syncCssVariables();
         void this.#syncCodeDrawer();
-        showToast(`Opened ${snap.name}`, 'success');
+        showToast(`Live preview daemon started for ${snap.name}`, 'success');
       },
       onAttachDaemon: async ({ baseUrl, token, rootDir, targetUrl, mode }) => {
         const daemon = await DaemonWorkspaceClient.openRepo(
@@ -482,20 +792,11 @@ export class MeInterApp {
         this.#client = daemon;
         this.#bindDaemonWatcher(daemon);
         this.#activeFile = snap.entryFile;
-        this.#history.clear();
-        this.#latestDiff = '';
-        this.#dirty = false;
+        this.#resetEditorState(snap.name, snap.mode, false);
         recordRecentWorkspace({ id: `repo:${snap.rootDir}`, name: snap.name, mode: snap.mode, entryFile: snap.entryFile });
-        this.#treePanel.setFiles(snap.files, this.#activeFile, false);
-        this.#selectedNode = null;
-        this.#stage.clearSelection();
-        this.#treePanel.setSelectedId(null);
-        this.#inspector.setNode(null);
-        this.#inspector.setDiff('');
-        this.#header.setModeBadge(snap.mode);
-        this.#header.setTitle(snap.name, false);
         this.navigate('editor');
         this.#refreshPreview();
+        void this.#syncCssVariables();
         void this.#syncCodeDrawer();
         showToast(`Attached ${snap.name}`, 'success');
       },
@@ -509,48 +810,41 @@ export class MeInterApp {
         this.#client = daemon;
         this.#bindDaemonWatcher(daemon);
         this.#activeFile = snap.entryFile;
-        this.#history.clear();
-        this.#treePanel.setFiles(snap.files, this.#activeFile, false);
-        this.#selectedNode = null;
-        this.#stage.clearSelection();
-        this.#treePanel.setSelectedId(null);
-        this.#inspector.setNode(null);
-        this.#inspector.setDiff('');
-        this.#latestDiff = '';
-        this.#dirty = false;
-        this.#header.setModeBadge('builder');
-        this.#header.setTitle(snap.name, false);
+        this.#resetEditorState(snap.name, 'builder', false);
         this.navigate('editor');
         this.#refreshPreview();
+        void this.#syncCssVariables();
         void this.#syncCodeDrawer();
       },
     });
+    });
   }
 
-  startVfsTemplate(templateId: BuilderTemplateId): void {
+  startVfsTemplate(templateId: string, spec?: LibraryTemplateSpec): void {
     this.#unsubscribeWatch?.();
     this.#unsubscribeWatch = null;
-    this.#vfs.loadTemplate(templateId);
+    if (spec) {
+      this.#vfs.loadFromMap(spec.title, spec.entryFile, spec.files, {
+        projectId: `tpl-${spec.id}-${Date.now().toString(36)}`,
+      });
+    } else if (templateId === 'html-hero' || templateId === 'react-card') {
+      this.#vfs.loadTemplate(templateId as BuilderTemplateId);
+      this.#vfs.setProjectId(`tpl-${templateId}-${Date.now().toString(36)}`);
+    } else {
+      this.#vfs.loadTemplate('html-hero');
+    }
     this.#client = new VfsWorkspaceClient(this.#vfs);
     const snap = this.#client.getSnapshot();
     this.#activeFile = snap.entryFile;
-    this.#selectedNode = null;
-    this.#latestDiff = '';
-    this.#dirty = false;
-    this.#history.clear();
-    this.#header.setUndoRedoState(false, false);
-    this.#header.setModeBadge('builder');
-    this.#header.setTitle(snap.name, false);
-    this.#treePanel.setFiles(snap.files, this.#activeFile, true);
-    this.#stage.clearSelection();
-    this.#treePanel.setSelectedId(null);
-    this.#inspector.setNode(null);
-    this.#inspector.setDiff('');
+    this.#resetEditorState(snap.name, 'builder', true);
+    this.#syncAssetsToTree();
     recordRecentWorkspace({ id: `vfs:${templateId}`, name: snap.name, mode: 'builder', entryFile: snap.entryFile });
     this.#homeView.refresh();
     this.navigate('editor');
     this.#refreshPreview();
+    void this.#syncCssVariables();
     void this.#syncCodeDrawer();
+    void this.#saveCurrentProjectSnapshot();
     showToast(`Opened ${snap.name}`, 'success');
   }
 
@@ -562,14 +856,19 @@ export class MeInterApp {
     this.#diffFullView.hidden = route !== 'diff';
     this.#shortcutsView.hidden = route !== 'shortcuts';
     this.#header.setToolsVisible(route === 'editor');
-    if (route === 'home') this.#homeView.refresh();
+    if (route === 'home') {
+      this.#homeView.refresh();
+      void this.#refreshProjectList();
+    }
     if (route === 'diff') this.#renderFullDiffView();
+    if (route === 'shortcuts' && !this.#shortcutsLoaded) {
+      this.#shortcutsLoaded = true;
+      void import('./shortcuts-view.js').then(({ createShortcutsView }) => {
+        this.#shortcutsView.replaceChildren(createShortcutsView());
+      });
+    }
     if (route === 'editor' && this.#client) {
-      this.#treePanel.setFiles(
-        this.#client.getSnapshot().files,
-        this.#activeFile,
-        this.#client.backend === 'vfs',
-      );
+      this.#treePanel.setFiles(this.#client.getSnapshot().files, this.#activeFile, this.#canCrudFiles());
       this.#stage.applyViewport();
     }
     this.#updateStatus();
@@ -612,6 +911,477 @@ export class MeInterApp {
     });
   }
 
+  async #handleCodeDrawerSave(file: string, content: string): Promise<void> {
+    if (!this.#client) return;
+    try {
+      const before = await this.#client.readFile(file);
+      if (before === content) return;
+      const diff = createUnifiedDiff(file, before, content);
+      await this.#commitPatch(file, before, content, diff, `Edit ${file}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save source', 'error');
+    }
+  }
+
+  async #shuffleStyle(locks: ShuffleAxisLocks): Promise<void> {
+    if (!this.#client) {
+      showToast('Open a workspace first to shuffle styles', 'info');
+      return;
+    }
+    const mod = await loadShuffleModule();
+    if (!this.#shuffleDeck) this.#shuffleDeck = new mod.StyleShuffleDeck();
+    const state = this.#shuffleDeck.shuffleNext(locks);
+    await this.#applyStyleDeckState(state, mod);
+  }
+
+  async #shuffleNavigate(dir: 'prev' | 'next'): Promise<void> {
+    if (!this.#client || !this.#shuffleDeck) return;
+    const mod = await loadShuffleModule();
+    const state = dir === 'prev' ? this.#shuffleDeck.prev() : this.#shuffleDeck.next();
+    if (!state) return;
+    await this.#applyStyleDeckState(state, mod);
+  }
+
+  async #applyStyleDeckState(
+    state: import('../code-engine/style-shuffle.js').StyleDeckState,
+    mod: typeof import('../code-engine/style-shuffle.js'),
+  ): Promise<void> {
+    if (!this.#client || !this.#shuffleDeck) return;
+    const resolved = mod.resolveStyleDeck(state);
+    this.#header.setShuffleState(
+      `${resolved.palette.name} · ${resolved.font.latin}`,
+      this.#shuffleDeck.canPrev(),
+      this.#shuffleDeck.canNext(),
+    );
+    const cssFile = this.#client.getSnapshot().files.find((f) => f.kind === 'css')?.path;
+    const kind = detectFileKind(this.#activeFile);
+    if (kind === 'html') {
+      const before = await this.#client.readFile(this.#activeFile);
+      const res = mod.applyStyleDeckToHtml(before, this.#activeFile, state);
+      if (res.changed) {
+        await this.#commitPatch(this.#activeFile, before, res.after, res.diff, `Shuffle: ${resolved.palette.name}`);
+      }
+    } else if (cssFile) {
+      const before = await this.#client.readFile(cssFile);
+      const res = mod.applyStyleDeckToCss(before, cssFile, state);
+      if (res.changed) {
+        await this.#commitPatch(cssFile, before, res.after, res.diff, `Shuffle: ${resolved.palette.name}`);
+      }
+    }
+    showToast(`Deck: ${resolved.palette.name} · ${resolved.radius.label}`, 'success');
+  }
+
+  async #applyAutoFix(finding: AuditFinding): Promise<void> {
+    if (!this.#client) return;
+    const mod = await loadAutoFix();
+    if (!mod.canAutoFix(finding)) return;
+    const targetFile = finding.targetId ? (parseSourceId(finding.targetId)?.file ?? this.#activeFile) : this.#activeFile;
+    const before = await this.#client.readFile(targetFile);
+    const kind = detectFileKind(targetFile);
+    const opts = this.#selectedNode?.effectiveBg
+      ? { backgroundColor: this.#selectedNode.effectiveBg }
+      : undefined;
+    const res =
+      kind === 'css'
+        ? mod.autoFixCssFinding(before, targetFile, finding)
+        : mod.autoFixHtmlFinding(before, targetFile, finding, opts);
+    if (!res.changed) {
+      showToast(`No automatic fix needed for ${finding.rule}`, 'info');
+      return;
+    }
+    await this.#commitPatch(targetFile, before, res.after, res.diff, `Auto-Fix ${finding.rule}`);
+    this.#stage.requestAudit();
+    showToast(`Fixed ${finding.rule}`, 'success');
+  }
+
+  async #applySuggestion(suggestion: DesignSuggestion): Promise<void> {
+    if (suggestion.patchFinding) {
+      await this.#applyAutoFix(suggestion.patchFinding);
+      return;
+    }
+    if (suggestion.classesToAdd || suggestion.classesToRemove) {
+      await this.#applyClassPatch(
+        suggestion.classesToAdd ?? [],
+        suggestion.classesToRemove ?? [],
+        suggestion.label,
+      );
+    }
+  }
+
+  async #syncDesignAdvisor(node: SelectedNodeInfo): Promise<void> {
+    try {
+      const mod = await loadAutoFix();
+      const chips = mod.adviseSelectedNode(node, this.#latestAuditReport ?? null);
+      this.#inspector.setSuggestions(chips);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async #syncCssVariables(): Promise<void> {
+    if (!this.#client) {
+      this.#cssVars = [];
+      this.#inspector.setCssVariables([]);
+      return;
+    }
+    const cssFiles = this.#client.getSnapshot().files.filter((f) => f.kind === 'css');
+    if (cssFiles.length === 0) {
+      this.#cssVars = [];
+      this.#inspector.setCssVariables([]);
+      return;
+    }
+    const { listCssVariables } = await loadCssPatcher();
+    const collected: ScopedCssVar[] = [];
+    for (const f of cssFiles.slice(0, 4)) {
+      try {
+        const text = await this.#client.readFile(f.path);
+        for (const v of listCssVariables(text)) {
+          collected.push({ ...v, file: f.path });
+        }
+      } catch {
+        /* skip unreadable file */
+      }
+    }
+    this.#cssVars = collected;
+    this.#inspector.setCssVariables(collected);
+  }
+
+  async #patchCssVar(file: string, name: string, value: string, scope?: string): Promise<void> {
+    if (!this.#client) return;
+    const { patchCssVariable } = await loadCssPatcher();
+    const before = await this.#client.readFile(file);
+    const res = patchCssVariable(before, file, name, value, { scope });
+    if (!res.changed) return;
+    await this.#commitPatch(file, before, res.after, res.diff, `Token ${name}`);
+    void this.#syncCssVariables();
+    showToast(`Updated ${name}`, 'success');
+  }
+
+  async #syncSelectedNodeExtras(node: SelectedNodeInfo | null): Promise<void> {
+    if (!node) {
+      this.#inspector.setSuggestions([]);
+      this.#inspector.setJsxProps([]);
+      return;
+    }
+    void this.#syncDesignAdvisor(node);
+    void this.#syncCssVariables();
+    const kind = detectFileKind(node.loc.file);
+    if ((kind === 'tsx' || kind === 'jsx') && this.#client) {
+      try {
+        const source = await this.#client.readFile(node.loc.file);
+        const { inspectJsxProps } = await loadJsxPatcher();
+        this.#inspector.setJsxProps(inspectJsxProps(source, node.loc.file, node.loc.line, node.loc.col));
+      } catch {
+        this.#inspector.setJsxProps([]);
+      }
+    } else {
+      this.#inspector.setJsxProps([]);
+    }
+  }
+
+  async #patchJsxProp(name: string, kind: 'string' | 'number' | 'boolean' | 'remove', value: string | number | boolean): Promise<void> {
+    if (!this.#client || !this.#selectedNode) return;
+    const loc = this.#selectedNode.loc;
+    const source = await this.#client.readFile(loc.file);
+    const { patchJsxProp, inspectJsxProps } = await loadJsxPatcher();
+    const spec =
+      kind === 'remove'
+        ? ({ kind: 'remove' } as const)
+        : kind === 'number'
+          ? ({ kind: 'number', value: Number(value) } as const)
+          : kind === 'boolean'
+            ? ({ kind: 'boolean', value: Boolean(value) } as const)
+            : ({ kind: 'string', value: String(value) } as const);
+    const res = patchJsxProp(source, loc.file, loc.line, loc.col, name, spec);
+    if (!res.changed) return;
+    await this.#commitPatch(loc.file, source, res.after, res.diff, `Prop ${name}`);
+    this.#inspector.setJsxProps(inspectJsxProps(res.after, loc.file, loc.line, loc.col));
+  }
+
+  #syncAssetsToTree(): void {
+    if (this.#client?.backend !== 'vfs') {
+      this.#treePanel.setAssets([]);
+      return;
+    }
+    const items: AssetItem[] = this.#vfs.listAssets().map((entry) => ({
+      name: entry.path.split('/').pop() ?? entry.path,
+      path: `./${entry.path.replace(/^\.?\//, '')}`,
+      mime: entry.mime,
+      dataUrl: entry.dataUrl,
+      size: entry.size,
+    }));
+    this.#treePanel.setAssets(items);
+  }
+
+  async #handleUploadAsset(asset: AssetUploadPayload): Promise<void> {
+    if (!this.#client) return;
+    const cleanRel = `assets/${asset.name}`;
+    if (this.#client.backend === 'vfs') {
+      this.#vfs.addAsset(cleanRel, { mime: asset.mime, dataUrl: asset.dataUrl, size: asset.size });
+      this.#syncAssetsToTree();
+      this.#refreshPreview(this.#selectedNode !== null);
+      return;
+    }
+    if (this.#client.writeBinaryAsset) {
+      await this.#client.writeBinaryAsset(cleanRel, asset.dataUrl, asset.mime);
+      this.#treePanel.setFiles(await this.#client.listFiles(), this.#activeFile, this.#canCrudFiles());
+      this.#refreshPreview(this.#selectedNode !== null);
+    }
+  }
+
+  #handleDeleteAsset(asset: AssetItem): void {
+    if (this.#client?.backend !== 'vfs') return;
+    const key = asset.path.replace(/^\.\//, '');
+    this.#vfs.removeAsset(key);
+    this.#syncAssetsToTree();
+    this.#refreshPreview(this.#selectedNode !== null);
+  }
+
+  async #handleInsertAssetImage(asset: AssetItem): Promise<void> {
+    if (!this.#selectedNode) {
+      showToast('Select a container first to insert image', 'info');
+      return;
+    }
+    const safeAlt = asset.name.replace(/["<>]/g, '').replace(/\.[a-z0-9]+$/i, '');
+    await this.#insertBlockInto(this.#selectedNode.id, {
+      label: asset.name,
+      html: `<img src="${asset.path}" alt="${safeAlt}" class="w-full max-w-xl rounded-lg" />`,
+      jsx: `<img src="${asset.path}" alt="${safeAlt}" className="w-full max-w-xl rounded-lg" />`,
+    });
+  }
+
+  #openExportModal(): void {
+    if (!this.#client) {
+      showToast('Open a workspace first to export ZIP', 'info');
+      return;
+    }
+    const body = document.createElement('div');
+    body.className = 'mi-form-stack';
+
+    let mode: 'offline' | 'cdn' | 'vite-react' = this.#activeFile.endsWith('.tsx') || this.#activeFile.endsWith('.jsx')
+      ? 'vite-react'
+      : 'offline';
+
+    const modes: ReadonlyArray<{ id: 'offline' | 'cdn' | 'vite-react'; title: string; desc: string }> = [
+      { id: 'offline', title: 'Standalone Offline HTML', desc: 'Bundles local assets/tailwind-v4.js so index.html works with zero internet.' },
+      { id: 'cdn', title: 'Clean CDN HTML', desc: 'Compact ZIP linked to jsDelivr Tailwind v4 browser runtime.' },
+      { id: 'vite-react', title: 'Vite + React + Tailwind v4', desc: 'Adds package.json, vite.config.ts, and tsconfig.json for local dev.' },
+    ];
+
+    const listEl = document.createElement('div');
+    listEl.className = 'mi-form-stack';
+
+    const renderModes = () => {
+      listEl.replaceChildren();
+      for (const m of modes) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = `mi-tpl-card${mode === m.id ? ' is-active' : ''}`;
+        const t = document.createElement('strong');
+        t.textContent = m.title;
+        const d = document.createElement('span');
+        d.style.fontSize = '11px';
+        d.style.color = 'var(--ink-secondary)';
+        d.textContent = m.desc;
+        card.append(t, d);
+        card.addEventListener('click', () => {
+          mode = m.id;
+          renderModes();
+        });
+        listEl.append(card);
+      }
+    };
+    renderModes();
+    body.append(listEl);
+
+    const foot = document.createElement('div');
+    foot.style.display = 'flex';
+    foot.style.justifyContent = 'flex-end';
+    foot.style.gap = '8px';
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'mi-btn mi-btn-primary';
+    exportBtn.textContent = 'Export ZIP';
+    const modal = openModal({ title: 'Export Project ZIP', size: 'sm', body, footer: foot });
+    exportBtn.addEventListener('click', async () => {
+      exportBtn.disabled = true;
+      await this.#exportZip(mode);
+      modal.close();
+    });
+    foot.append(exportBtn);
+  }
+
+  async #exportZip(mode: 'offline' | 'cdn' | 'vite-react' = 'offline'): Promise<void> {
+    if (!this.#client) return;
+    try {
+      const { buildExportArchiveFiles, createZipArchive } = await import('../code-engine/zip-export.js');
+      const fileMap: Record<string, string> =
+        this.#client.backend === 'vfs'
+          ? this.#vfs.getAllFiles()
+          : await this.#collectWorkspaceFiles();
+      const assetsList = this.#client.backend === 'vfs'
+        ? this.#vfs.listAssets().map((entry) => ({
+            name: entry.path,
+            dataUrl: entry.dataUrl,
+            mime: entry.mime,
+          }))
+        : undefined;
+      let tailwindRuntimeScript: string | undefined;
+      if (mode === 'offline') {
+        const mod = await import('../code-engine/tailwind-runtime.js');
+        tailwindRuntimeScript = await mod.loadTailwindBrowserRuntime().catch(() => undefined);
+      }
+      const prepared = buildExportArchiveFiles(fileMap, {
+        mode,
+        tailwindRuntimeScript,
+        assets: assetsList,
+        projectName: this.#client.getSnapshot().name,
+      });
+      const zipBytes = createZipArchive(prepared);
+      const copy = new Uint8Array(zipBytes.byteLength);
+      copy.set(zipBytes);
+      const blob = new Blob([copy], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const slug = this.#client.getSnapshot().name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'meinter-export';
+      a.href = url;
+      a.download = `${slug}-${mode}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${a.download} (${Object.keys(prepared).length} files)`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ZIP export failed', 'error');
+    }
+  }
+
+  async #openAiStudio(initialTab: 'mcp' | 'context' | 'byok'): Promise<void> {
+    const { openAiModal } = await import('../editor/ai-modal.js');
+    openAiModal({
+      initialTab,
+      selectedNode: this.#selectedNode,
+      latestDiff: this.#latestDiff || undefined,
+      cssVars: this.#cssVars.map((v) => ({ name: v.name, value: v.value, scope: v.scope })),
+      auditReport: this.#latestAuditReport,
+      viewportWidth: VIEWPORT_WIDTHS[this.#stage.viewport] ?? 1280,
+      onCopy: (text, label) => {
+        void navigator.clipboard
+          ?.writeText(text)
+          .then(() => showToast(`Copied ${label}`, 'success'))
+          .catch(() => showToast('Clipboard unavailable', 'error'));
+      },
+      onPreviewOps: (ops) => this.#computeAiOpsPreview(ops),
+      onApplyOps: (ops, summary) => this.#applyAiOps(ops, summary),
+    });
+  }
+
+  async #computeAiOpsPreview(ops: AiPatchOp[]): Promise<AiPatchPreviewItem[]> {
+    if (!this.#client) return [];
+    const byFile = new Map<string, { before: string; after: string; count: number }>();
+    for (const op of ops) {
+      const existing = byFile.get(op.file);
+      let current: string;
+      let before: string;
+      if (existing) {
+        current = existing.after;
+        before = existing.before;
+      } else {
+        try {
+          before = await this.#client.readFile(op.file);
+        } catch {
+          continue;
+        }
+        current = before;
+      }
+      const next = await this.#applySingleAiOp(op, current);
+      if (next && next !== current) {
+        byFile.set(op.file, { before, after: next, count: (existing?.count ?? 0) + 1 });
+      }
+    }
+    const items: AiPatchPreviewItem[] = [];
+    for (const [file, data] of byFile) {
+      items.push({
+        file,
+        diff: createUnifiedDiff(file, data.before, data.after),
+        opCount: data.count,
+      });
+    }
+    return items;
+  }
+
+  async #applyAiOps(ops: AiPatchOp[], summary?: string): Promise<void> {
+    if (!this.#client) return;
+    const byFile = new Map<string, { before: string; after: string }>();
+    for (const op of ops) {
+      const existing = byFile.get(op.file);
+      let before: string;
+      let current: string;
+      if (existing) {
+        before = existing.before;
+        current = existing.after;
+      } else {
+        before = await this.#client.readFile(op.file);
+        current = before;
+      }
+      const next = await this.#applySingleAiOp(op, current);
+      if (next && next !== current) {
+        byFile.set(op.file, { before, after: next });
+      }
+    }
+    for (const [file, data] of byFile) {
+      const diff = createUnifiedDiff(file, data.before, data.after);
+      await this.#commitPatch(file, data.before, data.after, diff, summary || `AI Patch (${file})`);
+    }
+    showToast(`Applied AI patch to ${byFile.size} file${byFile.size === 1 ? '' : 's'}`, 'success');
+  }
+
+  async #applySingleAiOp(op: AiPatchOp, source: string): Promise<string | null> {
+    const kind = detectFileKind(op.file);
+    if (op.op === 'css-var') {
+      const { patchCssVariable } = await loadCssPatcher();
+      const res = patchCssVariable(source, op.file, op.name, op.value, { scope: op.scope });
+      return res.changed ? res.after : null;
+    }
+    const parsedLoc = op.targetId ? parseSourceId(op.targetId) : null;
+    const line = op.line ?? parsedLoc?.line ?? this.#selectedNode?.loc.line;
+    const col = op.col ?? parsedLoc?.col ?? this.#selectedNode?.loc.col;
+    if (!line || !col) return null;
+
+    if (op.op === 'classes') {
+      const add = op.replace ? op.replace.trim().split(/\s+/).filter(Boolean) : (op.add ?? []);
+      const remove: (string | RegExp)[] = op.replace ? [/.*/] : (op.remove ?? []);
+      const res =
+        kind === 'html'
+          ? patchHtmlClasses(source, op.file, line, col, add, remove)
+          : kind === 'tsx' || kind === 'jsx'
+            ? (await loadJsxPatcher()).patchJsxClasses(source, op.file, line, col, add, remove)
+            : null;
+      return res?.changed ? res.after : null;
+    }
+    if (op.op === 'text') {
+      const res =
+        kind === 'html'
+          ? patchHtmlText(source, op.file, line, col, op.text)
+          : kind === 'tsx' || kind === 'jsx'
+            ? (await loadJsxPatcher()).patchJsxText(source, op.file, line, col, op.text)
+            : null;
+      return res?.changed ? res.after : null;
+    }
+    if (op.op === 'jsx-prop' && (kind === 'tsx' || kind === 'jsx')) {
+      const { patchJsxProp } = await loadJsxPatcher();
+      const spec =
+        op.value === null
+          ? ({ kind: 'remove' } as const)
+          : typeof op.value === 'number'
+            ? ({ kind: 'number', value: op.value } as const)
+            : typeof op.value === 'boolean'
+              ? ({ kind: 'boolean', value: op.value } as const)
+              : ({ kind: 'string', value: op.value } as const);
+      const res = patchJsxProp(source, op.file, line, col, op.prop, spec);
+      return res.changed ? res.after : null;
+    }
+    return null;
+  }
+
   async #reorderNodes(dragId: string, targetId: string, position: 'before' | 'after'): Promise<void> {
     if (!this.#client) return;
     const dragLoc = parseSourceId(dragId);
@@ -645,17 +1415,19 @@ export class MeInterApp {
     showToast('Reordered element', 'success');
   }
 
-  #createPage(rawName: string): void {
-    if (!this.#client || this.#client.backend !== 'vfs') return;
+  async #createPage(rawName: string): Promise<void> {
+    if (!this.#client || !this.#canCrudFiles()) return;
     try {
-      const path = this.#vfs.createPage(rawName);
-      this.#vfs.setEntryFile(path);
+      const path = this.#client.backend === 'vfs'
+        ? this.#vfs.createPage(rawName)
+        : await this.#client.createFile!(rawName, `<!doctype html>\n<html lang="en">\n<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${rawName}</title></head>\n<body class="min-h-screen bg-zinc-950 text-zinc-100 p-8"><main class="max-w-3xl mx-auto"><h1 class="text-3xl font-bold text-white">${rawName}</h1></main></body>\n</html>\n`);
+      if (this.#client.backend === 'vfs') this.#vfs.setEntryFile(path);
       this.#activeFile = path;
       this.#selectedNode = null;
       this.#stage.clearSelection();
       this.#treePanel.setSelectedId(null);
       this.#inspector.setNode(null);
-      this.#treePanel.setFiles(this.#vfs.listFiles(), path, true);
+      this.#treePanel.setFiles(await this.#client.listFiles(), path, this.#canCrudFiles());
       this.#refreshPreview(false);
       void this.#syncCodeDrawer();
       this.#updateStatus();
@@ -665,12 +1437,14 @@ export class MeInterApp {
     }
   }
 
-  #renameFile(oldPath: string, newName: string): void {
-    if (!this.#client || this.#client.backend !== 'vfs') return;
+  async #renameFile(oldPath: string, newName: string): Promise<void> {
+    if (!this.#client || !this.#canCrudFiles()) return;
     try {
-      const next = this.#vfs.renameFile(oldPath, newName);
+      const next = this.#client.backend === 'vfs'
+        ? this.#vfs.renameFile(oldPath, newName)
+        : await this.#client.renameFile!(oldPath, newName);
       if (this.#activeFile === oldPath) this.#activeFile = next;
-      this.#treePanel.setFiles(this.#vfs.listFiles(), this.#activeFile, true);
+      this.#treePanel.setFiles(await this.#client.listFiles(), this.#activeFile, this.#canCrudFiles());
       void this.#syncCodeDrawer();
       this.#updateStatus();
       showToast(`Renamed to ${next}`, 'success');
@@ -679,19 +1453,24 @@ export class MeInterApp {
     }
   }
 
-  #deleteFile(path: string): void {
-    if (!this.#client || this.#client.backend !== 'vfs') return;
+  async #deleteFile(path: string): Promise<void> {
+    if (!this.#client || !this.#canCrudFiles()) return;
     try {
-      this.#vfs.deleteFile(path);
+      if (this.#client.backend === 'vfs') {
+        this.#vfs.deleteFile(path);
+      } else {
+        await this.#client.deleteFile!(path);
+      }
+      const files = await this.#client.listFiles();
       if (this.#activeFile === path) {
-        this.#activeFile = this.#vfs.entryFile;
+        this.#activeFile = this.#client.backend === 'vfs' ? this.#vfs.entryFile : (files[0]?.path ?? 'index.html');
         this.#selectedNode = null;
         this.#stage.clearSelection();
         this.#treePanel.setSelectedId(null);
         this.#inspector.setNode(null);
         this.#refreshPreview(false);
       }
-      this.#treePanel.setFiles(this.#vfs.listFiles(), this.#activeFile, true);
+      this.#treePanel.setFiles(files, this.#activeFile, this.#canCrudFiles());
       void this.#syncCodeDrawer();
       this.#updateStatus();
       showToast(`Deleted ${path}`, 'info');
@@ -700,35 +1479,7 @@ export class MeInterApp {
     }
   }
 
-  async #exportZip(): Promise<void> {
-    if (!this.#client) {
-      showToast('Open a workspace first to export ZIP', 'info');
-      return;
-    }
-    try {
-      const fileMap: Record<string, string> =
-        this.#client.backend === 'vfs'
-          ? this.#vfs.getAllFiles()
-          : await this.#collectDaemonFiles();
-      const prepared = prepareExportFiles(fileMap, { includeTailwindCdn: true });
-      const zipBytes = createZipArchive(prepared);
-      const copy = new Uint8Array(zipBytes.byteLength);
-      copy.set(zipBytes);
-      const blob = new Blob([copy], { type: 'application/zip' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      const slug = this.#client.getSnapshot().name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'meinter-export';
-      a.href = url;
-      a.download = `${slug}.zip`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast(`Exported ${a.download} (${Object.keys(prepared).length} files)`, 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'ZIP export failed', 'error');
-    }
-  }
-
-  async #collectDaemonFiles(): Promise<Record<string, string>> {
+  async #collectWorkspaceFiles(): Promise<Record<string, string>> {
     if (!this.#client) return {};
     const out: Record<string, string> = {};
     const list = await this.#client.listFiles();
@@ -810,7 +1561,7 @@ export class MeInterApp {
     await this.#commitPatch(loc.file, source, result.after, result.diff, `Edit text`);
   }
 
-  async #insertBlockInto(parentId: string, block: BlockPaletteItem): Promise<void> {
+  async #insertBlockInto(parentId: string, block: { label: string; html: string; jsx: string }): Promise<void> {
     if (!this.#client) return;
     const loc = parseSourceId(parentId);
     if (!loc) return;
@@ -847,11 +1598,7 @@ export class MeInterApp {
           ? (await loadJsxPatcher()).duplicateJsxNode(source, loc.file, loc.line, loc.col)
           : null;
     if (!result || !result.changed) {
-      if (result?.skippedReason === 'root-element') {
-        showToast(`Cannot duplicate root <${tag}>`, 'error');
-      } else {
-        showToast(`Could not duplicate <${tag}>`, 'error');
-      }
+      showToast(result?.skippedReason === 'root-element' ? `Cannot duplicate root <${tag}>` : `Could not duplicate <${tag}>`, 'error');
       return;
     }
     await this.#commitPatch(loc.file, source, result.after, result.diff, `Duplicate <${tag}>`);
@@ -873,11 +1620,7 @@ export class MeInterApp {
           ? (await loadJsxPatcher()).deleteJsxNode(source, loc.file, loc.line, loc.col)
           : null;
     if (!result || !result.changed) {
-      if (result?.skippedReason === 'root-element') {
-        showToast(`Cannot delete root <${tag}>`, 'error');
-      } else {
-        showToast(`Could not delete <${tag}>`, 'error');
-      }
+      showToast(result?.skippedReason === 'root-element' ? `Cannot delete root <${tag}>` : `Could not delete <${tag}>`, 'error');
       return;
     }
     this.#selectedNode = null;
@@ -896,7 +1639,6 @@ export class MeInterApp {
     let targetCol = this.#selectedNode.loc.col;
     let match = tags.find((t) => t.line === targetLine && t.col === targetCol && t.tag === this.#selectedNode?.tag);
 
-    // Track line shifts caused by adding/removing <style data-meinter-motion> in <head>
     if (!match && prevSource !== undefined) {
       const prevHeadEnd = prevSource.search(/<\/head>/i);
       const nextHeadEnd = source.search(/<\/head>/i);
@@ -1034,7 +1776,6 @@ export class MeInterApp {
       );
       return;
     }
-    // Re-locate target tag after <style data-meinter-motion> shifts line numbers in <head>
     const key = compileMotion(spec).key;
     const nextMatch = scanHtmlOpenTags(result.after).find((t) =>
       result.after.slice(t.openStart, t.openEnd).includes(`data-mi-fx="${key}"`),
@@ -1103,15 +1844,31 @@ export class MeInterApp {
   }
 
   #renderFullDiffView(): void {
-    const pre = this.#latestDiff || 'No source patches recorded yet. Edit an element in the Editor view.';
-    this.#diffFullView.innerHTML = `
-      <div class="mi-full-view-inner">
-        <span class="mi-home-eyebrow">Audit Trail</span>
-        <h1 class="mi-home-title" style="font-size:24px;margin-top:4px;">Latest Source Diff</h1>
-        <p class="mi-home-subtitle">Every visual edit applies a reversible range-based patch directly to real source code.</p>
-        <pre class="mi-diff-pre" style="margin-top:14px;">${pre.replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'))}</pre>
-      </div>
-    `;
+    this.#diffFullView.replaceChildren();
+    const inner = document.createElement('div');
+    inner.className = 'mi-full-view-inner';
+
+    const eyebrow = document.createElement('span');
+    eyebrow.className = 'mi-home-eyebrow';
+    eyebrow.textContent = 'Audit Trail';
+
+    const title = document.createElement('h1');
+    title.className = 'mi-home-title';
+    title.style.fontSize = '24px';
+    title.style.marginTop = '4px';
+    title.textContent = 'Latest Source Diff';
+
+    const sub = document.createElement('p');
+    sub.className = 'mi-home-subtitle';
+    sub.textContent = 'Every visual edit applies a reversible range-based patch directly to real source code.';
+
+    const pre = document.createElement('pre');
+    pre.className = 'mi-diff-pre';
+    pre.style.marginTop = '14px';
+    pre.textContent = this.#latestDiff || 'No source patches recorded yet. Edit an element in the Editor view.';
+
+    inner.append(eyebrow, title, sub, pre);
+    this.#diffFullView.append(inner);
   }
 
   openPalette(): void {
@@ -1119,9 +1876,11 @@ export class MeInterApp {
       { id: 'home', label: 'Go to Home', group: 'View', run: () => this.navigate('home') },
       { id: 'editor', label: 'Go to Editor', group: 'View', run: () => this.navigate('editor') },
       { id: 'diff', label: 'View Latest Diff', group: 'View', run: () => this.navigate('diff') },
-      { id: 'new-html', label: 'New HTML + Tailwind Hero', group: 'Builder', run: () => this.startVfsTemplate('html-hero') },
-      { id: 'new-react', label: 'New React + Tailwind Card', group: 'Builder', run: () => this.startVfsTemplate('react-card') },
-      { id: 'attach', label: 'Attach Existing Repo…', group: 'Workspace', shortcut: 'Ctrl+O', run: () => this.#openConnect('attach') },
+      { id: 'new-html', label: 'New HTML + Tailwind Hero', group: 'Builder', run: () => this.#guardSwitch(() => this.startVfsTemplate('html-hero')) },
+      { id: 'new-react', label: 'New React + Tailwind Card', group: 'Builder', run: () => this.#guardSwitch(() => this.startVfsTemplate('react-card')) },
+      { id: 'open-folder', label: 'Open Local Folder (Zero CLI)', group: 'Workspace', run: () => void this.#openLocalFolder() },
+      { id: 'attach', label: 'Attach Daemon…', group: 'Workspace', shortcut: 'Ctrl+O', run: () => this.#openConnect('attach') },
+      { id: 'shuffle', label: 'Style Shuffle (Curated Deck)', group: 'Design', shortcut: 'R', run: () => void this.#shuffleStyle(this.#header.getShuffleLocks()) },
       { id: 'vp-mob', label: 'Viewport: Mobile (390px)', group: 'Viewport', run: () => this.#setViewport('mobile') },
       { id: 'vp-tab', label: 'Viewport: Tablet (768px)', group: 'Viewport', run: () => this.#setViewport('tablet') },
       { id: 'vp-desk', label: 'Viewport: Desktop (1280px)', group: 'Viewport', run: () => this.#setViewport('desktop') },
@@ -1137,14 +1896,14 @@ export class MeInterApp {
       { id: 'motion-tab', label: 'Open Motion & Effects Studio', group: 'Motion', run: () => { this.navigate('editor'); this.#inspector.setTab('motion'); } },
       { id: 'audit-tab', label: 'Open Live Audit HUD', group: 'Audit', run: () => { this.navigate('editor'); this.#inspector.setTab('audit'); this.#stage.requestAudit(); } },
       { id: 'split-vp', label: 'Toggle Split Canvas (Mobile + Desktop)', group: 'Viewport', run: () => this.#stage.setSplitMode(!this.#stage.splitMode) },
-      { id: 'pin-rm', label: 'Toggle Reduced Motion Preview', group: 'Audit', run: () => this.#stage.setStatePin({ reducedMotion: !this.#stage.statePin.reducedMotion }) },
-      { id: 'pin-zoom', label: 'Toggle 200% Text Zoom Preview', group: 'Audit', run: () => this.#stage.setStatePin({ textZoom: this.#stage.statePin.textZoom === 200 ? 100 : 200 }) },
-      { id: 'waapi-slow', label: 'Replay Animations (0.25x Slow-Mo)', group: 'Motion', run: () => { this.#stage.controlWaapi('rate', { rate: 0.25 }); this.#stage.controlWaapi('replay'); } },
+      { id: 'ai-wizard', label: 'Open AI & MCP Studio', group: 'AI Bridge', run: () => void this.#openAiStudio('mcp') },
+      { id: 'ai-byok', label: 'Open BYOK Assistant (Diff Preview)', group: 'AI Bridge', run: () => void this.#openAiStudio('byok') },
       { id: 'ai', label: 'Copy AI Context', group: 'AI Bridge', shortcut: 'Ctrl+Shift+C', run: () => void this.#copyAiContext() },
+      { id: 'save-snap', label: 'Save Snapshot to Library', group: 'Workspace', run: () => void this.#saveCurrentProjectSnapshot() },
       { id: 'dl', label: 'Download Active File', group: 'Export', shortcut: 'Ctrl+S', run: () => void this.#downloadActiveFile() },
-      { id: 'zip', label: 'Export Project ZIP', group: 'Export', run: () => void this.#exportZip() },
+      { id: 'zip', label: 'Export Project ZIP…', group: 'Export', run: () => this.#openExportModal() },
     ];
-    openCommandPalette(cmds);
+    void import('./command-palette.js').then(({ openCommandPalette }) => openCommandPalette(cmds));
   }
 
   #bindGlobalShortcuts(): void {
@@ -1163,7 +1922,7 @@ export class MeInterApp {
         this.#openConnect('attach');
         return;
       }
-      if (mod && e.key.toLowerCase() === 's') {
+      if (mod && e.key.toLowerCase() === 's' && !typing) {
         e.preventDefault();
         void this.#downloadActiveFile();
         return;
@@ -1209,6 +1968,7 @@ export class MeInterApp {
       if (lower === 'v') this.#setToolMode('select');
       else if (lower === 'i') this.#setToolMode('insert');
       else if (lower === 'p') this.#setToolMode('preview');
+      else if (lower === 'r' && !mod && !e.altKey) void this.#shuffleStyle(this.#header.getShuffleLocks());
       else if (e.altKey && e.key === '1') this.#setViewport('mobile');
       else if (e.altKey && e.key === '2') this.#setViewport('tablet');
       else if (e.altKey && e.key === '3') this.#setViewport('desktop');
@@ -1227,7 +1987,9 @@ export class MeInterApp {
         ? 'Daemon Connected'
         : snap.backend === 'tauri'
           ? 'Local Desktop'
-          : 'VFS Builder';
+          : snap.backend === 'fs-access'
+            ? 'Local Folder (Web)'
+            : 'VFS Builder';
     const selLabel = this.#selectedNode
       ? `<${this.#selectedNode.tag}> · ${this.#selectedNode.loc.line}:${this.#selectedNode.loc.col}`
       : 'No selection';

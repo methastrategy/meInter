@@ -11,8 +11,17 @@ import {
   SCROLL_RANGE_PRESETS,
   SPRING_PRESETS,
 } from '../code-engine/motion-compiler.js';
-import { classUpdateForControl, extractClassTokens } from '../code-engine/tailwind-patch.js';
+import type { DesignSuggestion } from '../code-engine/audit-autofix.js';
+import type { CssVariableEntry } from '../code-engine/css-patcher.js';
+import type { JsxPropEntry } from '../code-engine/ast-patcher.js';
+import {
+  BREAKPOINT_PREFIXES,
+  classUpdateForControl,
+  extractClassTokens,
+  type BreakpointPrefix,
+} from '../code-engine/tailwind-patch.js';
 import type {
+  AuditFinding,
   AuditReport,
   MotionEffectKind,
   MotionEasingMode,
@@ -43,11 +52,32 @@ export interface InspectorCallbacks {
   onWaapiControl?: (action: WaapiAction, opts?: { rate?: number; progress?: number }) => void;
   onRequestAudit?: () => void;
   onSelectAuditTarget?: (id: string) => void;
+  onAutoFixFinding?: (finding: AuditFinding) => void;
+  onApplySuggestion?: (suggestion: DesignSuggestion) => void;
+  onPatchCssVar?: (file: string, name: string, value: string, scope?: string) => void;
+  onPatchJsxProp?: (name: string, kind: 'string' | 'number' | 'boolean' | 'remove', value: string | number | boolean) => void;
 }
 
+const FIXABLE_RULES = new Set(['TOUCH', 'THAI', 'WCAG', 'ALT', 'MD306', 'OVERFLOW', 'MD002']);
+const THAI_RE = /[\u0E00-\u0E7F]/;
+const BORDER_WIDTHS = [
+  { label: '0', cls: 'border-0' },
+  { label: '1px', cls: 'border' },
+  { label: '2px', cls: 'border-2' },
+];
+const SHADOW_STEPS = ['shadow-none', 'shadow-sm', 'shadow-md', 'shadow-lg'];
+const LEADING_STEPS = ['leading-tight', 'leading-snug', 'leading-normal', 'leading-relaxed'];
+const TRACKING_STEPS = ['tracking-tight', 'tracking-normal', 'tracking-wide'];
+const FONT_PAIRINGS = [
+  { label: 'Default', cls: '' },
+  { label: 'IBM Plex Sans Thai + Jakarta', cls: 'font-sans' },
+  { label: 'Editorial Serif', cls: 'font-serif' },
+  { label: 'JetBrains Mono', cls: 'font-mono' },
+];
+const OPACITY_STEPS = ['opacity-100', 'opacity-80', 'opacity-60', 'opacity-40'];
 const SPACING_STEPS = ['0', '2', '4', '6', '8', '10', '12'];
 const RADIUS_CHIPS = ['rounded-none', 'rounded-sm', 'rounded-md', 'rounded-lg', 'rounded-xl', 'rounded-2xl', 'rounded-full'];
-const FONT_SIZES = ['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl'];
+const FONT_SIZES = ['text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl', 'text-4xl', 'text-5xl'];
 const FONT_WEIGHTS = [
   { label: '400', cls: 'font-normal' },
   { label: '500', cls: 'font-medium' },
@@ -83,12 +113,16 @@ export class CodeInspectorPanel {
   readonly #callbacks: InspectorCallbacks;
 
   #tab: InspectorTab = 'design';
+  #breakpoint: BreakpointPrefix = '';
   #node: SelectedNodeInfo | null = null;
   #latestDiff = '';
   #motionSpec: MotionSpec = { ...DEFAULT_MOTION_SPEC, spring: { ...DEFAULT_MOTION_SPEC.spring }, surface: [] };
   #waapi: WaapiState = { count: 0, playing: false, rate: 1, progress: 0, durationMs: 400 };
   #auditReport: AuditReport | null = null;
   #auditFilter: 'all' | 'error' | 'warn' = 'all';
+  #cssVars: Array<CssVariableEntry & { file: string }> = [];
+  #jsxProps: JsxPropEntry[] = [];
+  #suggestions: DesignSuggestion[] = [];
 
   constructor(callbacks: InspectorCallbacks) {
     this.#callbacks = callbacks;
@@ -148,6 +182,21 @@ export class CodeInspectorPanel {
     if (this.#tab === 'audit') this.#render();
   }
 
+  setCssVariables(vars: Array<CssVariableEntry & { file: string }>): void {
+    this.#cssVars = vars;
+    if (this.#tab === 'design') this.#render();
+  }
+
+  setJsxProps(props: JsxPropEntry[]): void {
+    this.#jsxProps = props;
+    if (this.#tab === 'design') this.#render();
+  }
+
+  setSuggestions(suggestions: DesignSuggestion[]): void {
+    this.#suggestions = suggestions;
+    if (this.#tab === 'design') this.#render();
+  }
+
   setTab(tab: InspectorTab): void {
     this.#tab = tab;
     if (tab === 'audit') this.#callbacks.onRequestAudit?.();
@@ -155,8 +204,9 @@ export class CodeInspectorPanel {
   }
 
   #apply(controlKey: string, value: string, label: string): void {
-    const { add, remove } = classUpdateForControl(controlKey, value);
-    this.#callbacks.onClassPatch(add, remove, label);
+    const { add, remove } = classUpdateForControl(controlKey, value, this.#breakpoint);
+    const bpLabel = this.#breakpoint ? `${this.#breakpoint} ` : '';
+    this.#callbacks.onClassPatch(add, remove, `${bpLabel}${label}`);
   }
 
   #render(): void {
@@ -252,7 +302,46 @@ export class CodeInspectorPanel {
       return;
     }
 
-    const parsed = extractClassTokens(node.className);
+    const parsed = extractClassTokens(node.className, this.#breakpoint);
+    const hasThai = THAI_RE.test(node.text || '');
+
+    // Responsive Breakpoint Switcher
+    const bpSec = makeSection('Breakpoint Scope');
+    const bpGroup = document.createElement('div');
+    bpGroup.className = 'mi-chip-group';
+    for (const bp of BREAKPOINT_PREFIXES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `mi-chip${this.#breakpoint === bp.id ? ' is-active' : ''}`;
+      btn.textContent = bp.label;
+      btn.title = bp.id ? `Edit ${bp.id} responsive classes without overwriting mobile base` : 'Edit mobile base classes';
+      btn.setAttribute('aria-pressed', String(this.#breakpoint === bp.id));
+      btn.addEventListener('click', () => {
+        this.#breakpoint = bp.id;
+        this.#render();
+      });
+      bpGroup.append(btn);
+    }
+    bpSec.append(bpGroup);
+    this.#bodyEl.append(bpSec);
+
+    // Offline Design Advisor chips
+    if (this.#suggestions.length > 0 && this.#callbacks.onApplySuggestion) {
+      const advSec = makeSection('Design Advisor');
+      const advGroup = document.createElement('div');
+      advGroup.className = 'mi-advisor-list';
+      for (const s of this.#suggestions.slice(0, 3)) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = `mi-advisor-chip${s.severity === 'warn' ? ' is-warn' : ''}`;
+        chip.textContent = s.label;
+        chip.title = s.reason;
+        chip.addEventListener('click', () => this.#callbacks.onApplySuggestion?.(s));
+        advGroup.append(chip);
+      }
+      advSec.append(advGroup);
+      this.#bodyEl.append(advSec);
+    }
 
     // Inline Text quick input
     if (node.hasTextOnly) {
@@ -327,27 +416,175 @@ export class CodeInspectorPanel {
     spaceSec.append(padQuick);
     this.#bodyEl.append(spaceSec);
 
+    // Margin Box Model
+    const marginSec = makeSection('Margin (Tailwind scale)');
+    const mBox = document.createElement('div');
+    mBox.className = 'mi-box-model';
+    const makeMarginInput = (cls: string, side: 'mt' | 'mr' | 'mb' | 'ml', val: string) => {
+      const inp = document.createElement('input');
+      inp.className = cls;
+      inp.type = 'text';
+      inp.value = val;
+      inp.placeholder = side;
+      inp.title = `${side}-*`;
+      inp.addEventListener('change', () => this.#apply(side, inp.value.trim(), `${side}-${inp.value.trim()}`));
+      return inp;
+    };
+    const mCenter = document.createElement('span');
+    mCenter.className = 'mi-box-center';
+    mCenter.textContent = 'MAR';
+    mBox.append(
+      makeMarginInput('mi-box-top', 'mt', parsed.margin.top),
+      makeMarginInput('mi-box-left', 'ml', parsed.margin.left),
+      mCenter,
+      makeMarginInput('mi-box-right', 'mr', parsed.margin.right),
+      makeMarginInput('mi-box-bottom', 'mb', parsed.margin.bottom),
+    );
+    marginSec.append(mBox);
+    this.#bodyEl.append(marginSec);
+
     // Typography
     const typeSec = makeSection('Typography');
+    const fontSel = document.createElement('select');
+    fontSel.className = 'mi-insp-select';
+    fontSel.setAttribute('aria-label', 'Font pairing');
+    for (const fp of FONT_PAIRINGS) {
+      const opt = document.createElement('option');
+      opt.value = fp.cls;
+      opt.textContent = fp.label;
+      opt.selected = parsed.fontFamily === fp.cls;
+      fontSel.append(opt);
+    }
+    fontSel.addEventListener('change', () => {
+      if (hasThai && fontSel.value) {
+        const update = classUpdateForControl('fontFamily', fontSel.value, this.#breakpoint);
+        this.#callbacks.onClassPatch([...update.add, 'tracking-normal'], [...update.remove, /^tracking-/], `Font ${fontSel.value} (Thai lock)`);
+      } else {
+        this.#apply('fontFamily', fontSel.value, `Font ${fontSel.value}`);
+      }
+    });
+    typeSec.append(labeledRow('Font', fontSel));
+
     const sizeSelect = document.createElement('select');
     sizeSelect.className = 'mi-insp-select';
-    sizeSelect.innerHTML = `<option value="">default</option>` + FONT_SIZES.map((s) => `<option value="${s}"${parsed.fontSize === s ? ' selected' : ''}>${s}</option>`).join('');
+    sizeSelect.setAttribute('aria-label', 'Font size');
+    const defaultSizeOpt = document.createElement('option');
+    defaultSizeOpt.value = '';
+    defaultSizeOpt.textContent = 'default';
+    sizeSelect.append(defaultSizeOpt);
+    for (const s of FONT_SIZES) {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      opt.selected = parsed.fontSize === s;
+      sizeSelect.append(opt);
+    }
     sizeSelect.addEventListener('change', () => this.#apply('fontSize', sizeSelect.value, `Font size ${sizeSelect.value}`));
     typeSec.append(labeledRow('Size', sizeSelect));
     typeSec.append(
       this.#chipRow('Weight', FONT_WEIGHTS.map((w) => w.cls), parsed.fontWeight, (v) => this.#apply('fontWeight', v, v), (v) => FONT_WEIGHTS.find((w) => w.cls === v)?.label ?? v),
       this.#chipRow('Align', ['text-left', 'text-center', 'text-right'], parsed.textAlign, (v) => this.#apply('textAlign', v, v), (v) => v.replace('text-', '')),
+      this.#chipRow('Lead', LEADING_STEPS, parsed.leading, (v) => this.#apply('leading', v, v), (v) => v.replace('leading-', '')),
+      this.#chipRow('Track', hasThai ? ['tracking-normal'] : TRACKING_STEPS, hasThai ? 'tracking-normal' : parsed.tracking, (v) => this.#apply('tracking', v, v), (v) => v.replace('tracking-', '')),
       this.#swatchRow('Ink', TEXT_SWATCHES, parsed.textColor, (v) => this.#apply('textColor', v, v)),
+      this.#customColorRow('Ink Hex', 'text', parsed.textColor),
     );
+    if (hasThai) {
+      const thaiNote = document.createElement('div');
+      thaiNote.className = 'mi-motion-note';
+      thaiNote.textContent = 'Thai text detected: tracking-normal (letter-spacing: 0) locked automatically.';
+      typeSec.append(thaiNote);
+    }
+    const tabLabel = document.createElement('label');
+    tabLabel.className = 'mi-check-row';
+    const tabCheck = document.createElement('input');
+    tabCheck.type = 'checkbox';
+    tabCheck.checked = parsed.tabularNums;
+    tabCheck.addEventListener('change', () => this.#apply('tabularNums', tabCheck.checked ? 'on' : 'off', 'tabular-nums'));
+    tabLabel.append(tabCheck, document.createTextNode('tabular-nums (aligned digits)'));
+    typeSec.append(tabLabel);
     this.#bodyEl.append(typeSec);
 
-    // Surface & Borders
-    const surfSec = makeSection('Surface & Radius');
+    // Surface, Color Picker, Border, Shadow, Opacity & Radius
+    const surfSec = makeSection('Surface, Border & Shadow');
     surfSec.append(
       this.#swatchRow('Fill', BG_SWATCHES, parsed.bgColor, (v) => this.#apply('bgColor', v, v)),
+      this.#customColorRow('Fill Hex', 'bg', parsed.bgColor),
+      this.#chipRow('Opacity', OPACITY_STEPS, parsed.opacity, (v) => this.#apply('opacity', v, v), (v) => `${v.replace('opacity-', '')}%`),
+      this.#chipRow('Border', BORDER_WIDTHS.map((b) => b.cls), parsed.borderWidth, (v) => this.#apply('borderWidth', v, v), (v) => BORDER_WIDTHS.find((b) => b.cls === v)?.label ?? v),
+      this.#customColorRow('Border C', 'border', parsed.borderColor),
+      this.#chipRow('Shadow', SHADOW_STEPS, parsed.shadow, (v) => this.#apply('shadow', v, v), (v) => v.replace('shadow-', '')),
       this.#chipRow('Radius', RADIUS_CHIPS, parsed.radius, (v) => this.#apply('radius', v, v), (v) => v.replace('rounded-', '')),
     );
     this.#bodyEl.append(surfSec);
+
+    // React JSX Props Section (auto-shown on .tsx/.jsx)
+    const isJsx = node.loc.file.endsWith('.tsx') || node.loc.file.endsWith('.jsx');
+    if (isJsx && this.#callbacks.onPatchJsxProp) {
+      const propSec = makeSection('React Props');
+      if (this.#jsxProps.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'mi-motion-note';
+        empty.textContent = 'No static JSX props on this element.';
+        propSec.append(empty);
+      } else {
+        for (const p of this.#jsxProps) {
+          if (p.name === 'className' || p.name === 'class') continue;
+          if (!p.editable) {
+            const lockedRow = document.createElement('div');
+            lockedRow.className = 'mi-insp-row';
+            const lbl = document.createElement('span');
+            lbl.className = 'mi-insp-label';
+            lbl.textContent = p.name;
+            const badge = document.createElement('span');
+            badge.className = 'mi-tree-lock';
+            badge.textContent = `${p.kind} (locked)`;
+            badge.title = p.value;
+            lockedRow.append(lbl, badge);
+            propSec.append(lockedRow);
+            continue;
+          }
+          const inp = document.createElement('input');
+          inp.className = 'mi-insp-input';
+          if (p.kind === 'boolean') {
+            inp.type = 'checkbox';
+            inp.checked = p.value === 'true';
+            inp.style.width = 'auto';
+            inp.addEventListener('change', () => this.#callbacks.onPatchJsxProp?.(p.name, 'boolean', inp.checked));
+          } else {
+            inp.type = p.kind === 'number' ? 'number' : 'text';
+            inp.value = p.value;
+            inp.addEventListener('change', () => {
+              const val = p.kind === 'number' ? Number(inp.value) : inp.value;
+              this.#callbacks.onPatchJsxProp?.(p.name, p.kind === 'number' ? 'number' : 'string', val);
+            });
+          }
+          propSec.append(labeledRow(p.name, inp));
+        }
+      }
+      this.#bodyEl.append(propSec);
+    }
+
+    // CSS Tokens (`@theme` / `:root`)
+    if (this.#cssVars.length > 0 && this.#callbacks.onPatchCssVar) {
+      const tokSec = makeSection('Design Tokens (@theme / :root)');
+      for (const v of this.#cssVars.slice(0, 12)) {
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'mi-insp-input';
+        inp.value = v.value;
+        inp.title = `${v.file} (${v.scope})`;
+        inp.setAttribute('aria-label', v.name);
+        inp.addEventListener('change', () => {
+          const nextVal = inp.value.trim();
+          if (nextVal && nextVal !== v.value) {
+            this.#callbacks.onPatchCssVar?.(v.file, v.name, nextVal, v.scope);
+          }
+        });
+        tokSec.append(labeledRow(v.name.replace(/^--/, ''), inp));
+      }
+      this.#bodyEl.append(tokSec);
+    }
   }
 
   #renderMotionTab(): void {
@@ -792,8 +1029,7 @@ export class CodeInspectorPanel {
       list.append(empty);
     } else {
       for (const f of items) {
-        const el = document.createElement(f.targetId ? 'button' : 'div');
-        if (el instanceof HTMLButtonElement) el.type = 'button';
+        const el = document.createElement('div');
         el.className = `mi-finding-item${f.severity === 'error' ? ' is-error' : ''}${f.targetId ? ' is-clickable' : ''}`;
         const head = document.createElement('div');
         head.className = 'mi-finding-head';
@@ -813,10 +1049,34 @@ export class CodeInspectorPanel {
         fix.textContent = f.fixHint;
 
         el.append(head, msg, fix);
+
+        const rowActs = document.createElement('div');
+        rowActs.className = 'mi-finding-actions';
         if (f.targetId) {
           const targetId = f.targetId;
-          el.addEventListener('click', () => this.#callbacks.onSelectAuditTarget?.(targetId));
+          const selBtn = document.createElement('button');
+          selBtn.type = 'button';
+          selBtn.className = 'mi-mini-btn';
+          selBtn.textContent = 'Select';
+          selBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.#callbacks.onSelectAuditTarget?.(targetId);
+          });
+          rowActs.append(selBtn);
         }
+        if (FIXABLE_RULES.has(f.rule) && this.#callbacks.onAutoFixFinding) {
+          const fixBtn = document.createElement('button');
+          fixBtn.type = 'button';
+          fixBtn.className = 'mi-mini-btn is-lime';
+          fixBtn.textContent = 'Fix';
+          fixBtn.title = `1-Click Auto-Fix (${f.rule})`;
+          fixBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.#callbacks.onAutoFixFinding?.(f);
+          });
+          rowActs.append(fixBtn);
+        }
+        if (rowActs.childElementCount > 0) el.append(rowActs);
         list.append(el);
       }
     }
@@ -880,21 +1140,57 @@ export class CodeInspectorPanel {
     if (!this.#latestDiff) {
       pre.textContent = 'No edits yet.';
     } else {
-      pre.innerHTML = this.#latestDiff
-        .split('\n')
-        .map((line) => {
-          const esc = escapeHtml(line);
-          if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
-            return `<span class="mi-diff-hdr">${esc}</span>`;
-          }
-          if (line.startsWith('+')) return `<span class="mi-diff-add">${esc}</span>`;
-          if (line.startsWith('-')) return `<span class="mi-diff-del">${esc}</span>`;
-          return esc;
-        })
-        .join('\n');
+      for (const line of this.#latestDiff.split('\n')) {
+        const row = document.createElement('div');
+        row.textContent = line || ' ';
+        if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
+          row.className = 'mi-diff-hdr';
+        } else if (line.startsWith('+')) {
+          row.className = 'mi-diff-add';
+        } else if (line.startsWith('-')) {
+          row.className = 'mi-diff-del';
+        }
+        pre.append(row);
+      }
     }
     diffSec.append(pre);
     this.#bodyEl.append(diffSec);
+  }
+
+  #customColorRow(label: string, kind: 'text' | 'bg' | 'border', currentToken: string): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'mi-color-custom';
+
+    const extracted = /\[([#a-zA-Z0-9(),.%\s-]+)\]/.exec(currentToken)?.[1] ?? '';
+    const colorInp = document.createElement('input');
+    colorInp.type = 'color';
+    colorInp.className = 'mi-color-picker';
+    colorInp.value = /^#[0-9a-fA-F]{6}$/.test(extracted) ? extracted : (kind === 'text' ? '#f4f4f5' : '#18181b');
+    colorInp.setAttribute('aria-label', `${label} picker`);
+
+    const textInp = document.createElement('input');
+    textInp.type = 'text';
+    textInp.className = 'mi-insp-input';
+    textInp.placeholder = '#a3e635 or oklch(...)';
+    textInp.value = extracted;
+    textInp.setAttribute('aria-label', `${label} hex or oklch value`);
+
+    const controlKey = kind === 'text' ? 'textColor' : kind === 'bg' ? 'bgColor' : 'borderColor';
+    const commit = (raw: string) => {
+      const val = raw.trim().replace(/\s+/g, '_');
+      if (!val) return;
+      if (!/^(?:#[0-9a-fA-F]{3,8}|oklch\([0-9.%/_-]+\)|rgb\([0-9,./%_-]+\))$/i.test(val)) return;
+      this.#apply(controlKey, `${kind}-[${val}]`, `${kind}-[${val}]`);
+    };
+
+    colorInp.addEventListener('change', () => {
+      textInp.value = colorInp.value;
+      commit(colorInp.value);
+    });
+    textInp.addEventListener('change', () => commit(textInp.value));
+
+    wrap.append(colorInp, textInp);
+    return labeledRow(label, wrap);
   }
 
   #chipRow(
@@ -965,12 +1261,6 @@ function labeledRow(label: string, control: HTMLElement): HTMLElement {
   lbl.textContent = label;
   row.append(lbl, control);
   return row;
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) =>
-    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;',
-  );
 }
 
 function createSpringCurveSvg(samples: readonly number[]): SVGSVGElement {

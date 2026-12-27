@@ -26,6 +26,7 @@ const DEFAULT_DRAWER_PREFS: Readonly<CodeDrawerPrefs> = {
 export interface CodeDrawerCallbacks {
   onCopy: (text: string, label: string) => void;
   onRevert: () => void;
+  onSaveSource?: (file: string, content: string) => void;
   onToggle?: (open: boolean) => void;
 }
 
@@ -89,11 +90,19 @@ export class CodeDrawer {
   readonly #tabDiff = document.createElement('button');
   readonly #locPill = document.createElement('span');
   readonly #revertBtn = document.createElement('button');
+  readonly #findBtn = document.createElement('button');
+  readonly #saveBtn = document.createElement('button');
   readonly #copyBtn = document.createElement('button');
   readonly #toggleBtn = document.createElement('button');
+  readonly #syntaxBar = document.createElement('div');
+  readonly #cmHost = document.createElement('div');
   readonly #body = document.createElement('div');
   readonly #callbacks: CodeDrawerCallbacks;
   readonly #prefs: CodeDrawerPrefs = loadDrawerPrefs();
+  #cmController: import('./codemirror-editor.js').CodeMirrorEditorController | null = null;
+  #cmLoading = false;
+  #cmFailed = false;
+  #syntaxError: string | null = null;
   #state: CodeDrawerState = {
     file: '',
     source: null,
@@ -146,11 +155,27 @@ export class CodeDrawer {
     this.#revertBtn.title = 'Revert latest patch (Ctrl+Z)';
     this.#revertBtn.addEventListener('click', () => this.#callbacks.onRevert());
 
+    this.#findBtn.type = 'button';
+    this.#findBtn.className = 'mi-btn mi-btn-ghost mi-btn-sm';
+    this.#findBtn.textContent = 'Find';
+    this.#findBtn.title = 'Search in file (Ctrl+F)';
+    this.#findBtn.addEventListener('click', () => this.#cmController?.openSearch());
+
+    this.#saveBtn.type = 'button';
+    this.#saveBtn.className = 'mi-btn mi-btn-secondary mi-btn-sm';
+    this.#saveBtn.textContent = 'Apply';
+    this.#saveBtn.title = 'Apply code changes (Ctrl+S)';
+    this.#saveBtn.addEventListener('click', () => {
+      this.#cmController?.flushSave();
+    });
+
     this.#copyBtn.type = 'button';
     this.#copyBtn.className = 'mi-btn mi-btn-ghost mi-btn-sm';
     this.#copyBtn.textContent = 'Copy';
     this.#copyBtn.addEventListener('click', () => {
-      const text = this.#prefs.tab === 'diff' ? this.#state.diff : (this.#state.source ?? '');
+      const text = this.#prefs.tab === 'diff'
+        ? this.#state.diff
+        : (this.#cmController?.getValue() ?? this.#state.source ?? '');
       if (text) this.#callbacks.onCopy(text, this.#prefs.tab === 'diff' ? 'Diff' : 'Source');
     });
 
@@ -160,11 +185,16 @@ export class CodeDrawer {
     this.#toggleBtn.setAttribute('aria-label', 'Toggle Code and Diff Drawer');
     this.#toggleBtn.addEventListener('click', () => this.toggle());
 
-    right.append(this.#revertBtn, this.#copyBtn, this.#toggleBtn);
+    right.append(this.#findBtn, this.#saveBtn, this.#revertBtn, this.#copyBtn, this.#toggleBtn);
     this.#bar.append(left, right);
 
+    this.#syntaxBar.className = 'mi-drawer-syntax-error';
+    this.#syntaxBar.setAttribute('role', 'alert');
+    this.#syntaxBar.hidden = true;
+
+    this.#cmHost.className = 'mi-cm-host';
     this.#body.className = 'mi-drawer-body';
-    this.element.append(this.#bar, this.#body);
+    this.element.append(this.#bar, this.#syntaxBar, this.#body);
 
     this.#attachResizer();
     this.#applyOpenState();
@@ -206,6 +236,41 @@ export class CodeDrawer {
   dispose(): void {
     this.#cleanupResize?.();
     this.#cleanupResize = null;
+    this.#cmController?.dispose();
+    this.#cmController = null;
+  }
+
+  #ensureCodeMirror(): void {
+    if (this.#cmController || this.#cmLoading || this.#cmFailed) return;
+    if (!this.#state.file || this.#state.source === null) return;
+    this.#cmLoading = true;
+    void import('./codemirror-editor.js')
+      .then(({ CodeMirrorEditorController }) => {
+        this.#cmLoading = false;
+        if (!this.#prefs.open || this.#prefs.tab !== 'source' || this.#state.source === null) return;
+        this.#cmHost.replaceChildren();
+        this.#cmController = new CodeMirrorEditorController({
+          container: this.#cmHost,
+          file: this.#state.file,
+          doc: this.#state.source,
+          selectedLine: this.#state.selectedLine,
+          onSave: (file, content) => {
+            this.#state = { ...this.#state, source: content };
+            this.#callbacks.onSaveSource?.(file, content);
+          },
+          onSyntaxError: (err) => {
+            this.#syntaxError = err;
+            this.#syntaxBar.textContent = err ? `Syntax guard paused preview sync: ${err}` : '';
+            this.#syntaxBar.hidden = !err;
+          },
+        });
+        this.#render();
+      })
+      .catch(() => {
+        this.#cmLoading = false;
+        this.#cmFailed = true;
+        this.#render();
+      });
   }
 
   #applyOpenState(): void {
@@ -273,25 +338,32 @@ export class CodeDrawer {
         : file
       : 'No file';
     this.#revertBtn.disabled = !canUndo;
+    const isSourceEditable = this.#prefs.open && this.#prefs.tab === 'source' && source !== null && !error;
+    this.#findBtn.hidden = !isSourceEditable || !this.#cmController;
+    this.#saveBtn.hidden = !isSourceEditable || !this.#cmController || !this.#callbacks.onSaveSource;
     const activeText = this.#prefs.tab === 'diff' ? diff : (source ?? '');
     this.#copyBtn.disabled = !activeText;
 
-    if (!this.#prefs.open) return;
-
-    this.#body.replaceChildren();
-
-    if (loading) {
-      this.#body.append(makeEmptyHint('Loading source…'));
+    if (!this.#prefs.open) {
+      this.#syntaxBar.hidden = true;
       return;
     }
-    if (error) {
-      const errEl = makeEmptyHint(error);
-      errEl.classList.add('is-error');
-      this.#body.append(errEl);
-      return;
-    }
+
+    this.#syntaxBar.textContent = this.#syntaxError ? `Syntax guard paused preview sync: ${this.#syntaxError}` : '';
+    this.#syntaxBar.hidden = !this.#syntaxError || this.#prefs.tab !== 'source';
 
     if (this.#prefs.tab === 'diff') {
+      this.#body.replaceChildren();
+      if (loading) {
+        this.#body.append(makeEmptyHint('Loading source…'));
+        return;
+      }
+      if (error) {
+        const errEl = makeEmptyHint(error);
+        errEl.classList.add('is-error');
+        this.#body.append(errEl);
+        return;
+      }
       if (!diff) {
         this.#body.append(makeEmptyHint('No edits recorded yet. Modify any element to inspect its unified diff.'));
         return;
@@ -318,11 +390,36 @@ export class CodeDrawer {
       return;
     }
 
+    if (loading) {
+      this.#body.replaceChildren(makeEmptyHint('Loading source…'));
+      return;
+    }
+    if (error) {
+      const errEl = makeEmptyHint(error);
+      errEl.classList.add('is-error');
+      this.#body.replaceChildren(errEl);
+      return;
+    }
     if (source === null) {
-      this.#body.append(makeEmptyHint('Open a starter template or attach a repo to inspect live source code.'));
+      this.#body.replaceChildren(makeEmptyHint('Open a starter template or attach a repo to inspect live source code.'));
       return;
     }
 
+    if (this.#cmController) {
+      if (this.#cmHost.parentElement !== this.#body) {
+        this.#body.replaceChildren(this.#cmHost);
+      }
+      this.#cmController.setDocument(file, source, selectedLine);
+      return;
+    }
+
+    if (!this.#cmFailed) {
+      this.#body.replaceChildren(makeEmptyHint('Loading editor…'));
+      this.#ensureCodeMirror();
+      return;
+    }
+
+    this.#body.replaceChildren();
     const view = document.createElement('div');
     view.className = 'mi-code-view';
     const lines = source.split('\n');

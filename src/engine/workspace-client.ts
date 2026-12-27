@@ -5,8 +5,6 @@
  * - DaemonWorkspaceClient (loopback Node 24 daemon for real local repos & reverse proxy)
  */
 
-import { buildHtmlSrcDoc } from '../code-engine/instrumentation.js';
-import { loadTailwindBrowserRuntime } from '../code-engine/tailwind-runtime.js';
 import { VirtualWorkspace } from '../code-engine/vfs.js';
 import {
   detectFileKind,
@@ -17,12 +15,16 @@ import {
 } from '../code-engine/types.js';
 
 export interface WorkspaceClient {
-  readonly backend: 'vfs' | 'daemon' | 'tauri';
+  readonly backend: 'vfs' | 'daemon' | 'tauri' | 'fs-access';
   readonly mode: WorkspaceMode;
   getSnapshot(): WorkspaceSnapshot;
   listFiles(): Promise<WorkspaceFileEntry[]>;
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string, expectedBefore?: string): Promise<void>;
+  createFile?(path: string, content?: string): Promise<string>;
+  renameFile?(oldPath: string, newPath: string): Promise<string>;
+  deleteFile?(path: string): Promise<void>;
+  writeBinaryAsset?(path: string, data: Uint8Array | string, mime?: string): Promise<void>;
   getPreviewContent(nonce: string, targetFile?: string): { srcdoc?: string; src?: string };
   getPreviewContentAsync(nonce: string, targetFile?: string): Promise<{ srcdoc?: string; src?: string }>;
 }
@@ -62,22 +64,61 @@ export class VfsWorkspaceClient implements WorkspaceClient {
     this.#vfs.writeFile(path, content);
   }
 
-  getPreviewContent(nonce: string, targetFile?: string): { srcdoc: string } {
-    const entry = targetFile && this.#vfs.hasFile(targetFile) ? targetFile : this.#vfs.entryFile;
-    const source = this.#vfs.readFile(entry);
-    return { srcdoc: buildHtmlSrcDoc(source, entry, nonce) };
+  async createFile(path: string, content?: string): Promise<string> {
+    return this.#vfs.createPage(path, content);
+  }
+
+  async renameFile(oldPath: string, newPath: string): Promise<string> {
+    return this.#vfs.renameFile(oldPath, newPath);
+  }
+
+  async deleteFile(path: string): Promise<void> {
+    this.#vfs.deleteFile(path);
+  }
+
+  async writeBinaryAsset(path: string, data: Uint8Array | string, mime = 'application/octet-stream'): Promise<void> {
+    if (typeof data === 'string') {
+      this.#vfs.addAsset(path, { mime, dataUrl: data, size: data.length });
+      return;
+    }
+    let binary = '';
+    for (let i = 0; i < data.length; i++) binary += String.fromCharCode(data[i]);
+    const b64 = typeof btoa === 'function' ? btoa(binary) : '';
+    this.#vfs.addAsset(path, { mime, dataUrl: `data:${mime};base64,${b64}`, size: data.byteLength });
+  }
+
+  getPreviewContent(_nonce: string, _targetFile?: string): { srcdoc: string } {
+    return { srcdoc: '<!doctype html><html><body style="background:#09090b;color:#a1a1aa;font-family:sans-serif;padding:24px;">Loading preview…</body></html>' };
   }
 
   async getPreviewContentAsync(nonce: string, targetFile?: string): Promise<{ srcdoc: string }> {
     const entry = targetFile && this.#vfs.hasFile(targetFile) ? targetFile : this.#vfs.entryFile;
     const source = this.#vfs.readFile(entry);
     const kind = detectFileKind(entry);
+    const { loadTailwindBrowserRuntime } = await import('../code-engine/tailwind-runtime.js');
     const twRuntime = await loadTailwindBrowserRuntime().catch(() => undefined);
     if (kind === 'tsx' || kind === 'jsx') {
       const { buildReactVfsSrcDoc } = await import('../code-engine/instrumentation-jsx.js');
       return { srcdoc: buildReactVfsSrcDoc(source, entry, nonce, twRuntime) };
     }
-    return { srcdoc: buildHtmlSrcDoc(source, entry, nonce, twRuntime) };
+    let html = source;
+    const assets = this.#vfs.getAssetsRecord();
+    if (Object.keys(assets).length > 0 || this.#vfs.listFiles().some((f) => f.kind === 'css')) {
+      const { inlineLocalHtmlAssets } = await import('../code-engine/static-inliner.js');
+      const allFiles = this.#vfs.getAllFiles();
+      const inlined = await inlineLocalHtmlAssets({
+        html,
+        entryFile: entry,
+        readText: (p) => (p in allFiles ? allFiles[p] : null),
+        readDataUrl: (p) => {
+          const item = assets[p];
+          return item ? { dataUrl: item.dataUrl, size: item.size } : null;
+        },
+      });
+      html = inlined.html;
+    }
+    const { buildHtmlSrcDoc } = await import('../code-engine/instrumentation.js');
+    return { srcdoc: buildHtmlSrcDoc(html, entry, nonce, twRuntime) };
   }
 }
 
@@ -112,6 +153,36 @@ function inferEntryFileFromList(files: WorkspaceFileEntry[]): string {
 function baseNameOf(dir: string): string {
   const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]/);
   return parts[parts.length - 1] || dir;
+}
+
+function guessAssetMime(relPath: string): string {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  return 'application/octet-stream';
+}
+
+function decodeDataUrlBytes(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(',');
+  if (!dataUrl.startsWith('data:') || comma === -1) {
+    return new TextEncoder().encode(dataUrl);
+  }
+  const meta = dataUrl.slice(5, comma).toLowerCase();
+  const payload = dataUrl.slice(comma + 1);
+  if (meta.endsWith(';base64') && typeof atob === 'function') {
+    const bin = atob(payload.replace(/\s+/g, ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  try {
+    return new TextEncoder().encode(decodeURIComponent(payload));
+  } catch {
+    return new TextEncoder().encode(payload);
+  }
 }
 
 /**
@@ -213,6 +284,47 @@ export class TauriWorkspaceClient implements WorkspaceClient {
     await writeTextFile(abs, content);
   }
 
+  async createFile(relPath: string, content = ''): Promise<string> {
+    const { writeTextFile, mkdir } = await import('@tauri-apps/plugin-fs');
+    const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const abs = joinSafeLocalPath(this.#rootDir, clean);
+    const parent = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
+    if (parent) {
+      await mkdir(joinSafeLocalPath(this.#rootDir, parent), { recursive: true });
+    }
+    await writeTextFile(abs, content);
+    await this.listFiles();
+    return clean;
+  }
+
+  async renameFile(oldPath: string, newPath: string): Promise<string> {
+    const { rename } = await import('@tauri-apps/plugin-fs');
+    const from = oldPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const to = newPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (from === to) return to;
+    await rename(joinSafeLocalPath(this.#rootDir, from), joinSafeLocalPath(this.#rootDir, to));
+    await this.listFiles();
+    return to;
+  }
+
+  async deleteFile(relPath: string): Promise<void> {
+    const { remove } = await import('@tauri-apps/plugin-fs');
+    await remove(joinSafeLocalPath(this.#rootDir, relPath));
+    await this.listFiles();
+  }
+
+  async writeBinaryAsset(relPath: string, data: Uint8Array | string): Promise<void> {
+    const { writeFile, mkdir } = await import('@tauri-apps/plugin-fs');
+    const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const parent = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
+    if (parent) {
+      await mkdir(joinSafeLocalPath(this.#rootDir, parent), { recursive: true });
+    }
+    const bytes = typeof data === 'string' ? decodeDataUrlBytes(data) : data;
+    await writeFile(joinSafeLocalPath(this.#rootDir, clean), bytes);
+    await this.listFiles();
+  }
+
   getPreviewContent(_nonce: string): { srcdoc: string } {
     return { srcdoc: '<!doctype html><html><body style="background:#09090b;color:#a1a1aa;font-family:sans-serif;padding:24px;">Loading preview…</body></html>' };
   }
@@ -221,12 +333,46 @@ export class TauriWorkspaceClient implements WorkspaceClient {
     const entry = targetFile || this.#snapshot.entryFile;
     const source = await this.readFile(entry);
     const kind = detectFileKind(entry);
+    const { loadTailwindBrowserRuntime } = await import('../code-engine/tailwind-runtime.js');
     const twRuntime = await loadTailwindBrowserRuntime().catch(() => undefined);
     if (kind === 'tsx' || kind === 'jsx') {
+      const hasExternalImports = /^\s*import\s+(?:[^'"]+\s+from\s+)?['"](?!\.?\.\/react['"]$)[^'"]+['"]/m.test(source)
+        || /^\s*import\s+['"][^'"]+\.css['"]/m.test(source);
       const { buildReactVfsSrcDoc } = await import('../code-engine/instrumentation-jsx.js');
-      return { srcdoc: buildReactVfsSrcDoc(source, entry, nonce, twRuntime) };
+      let srcdoc = buildReactVfsSrcDoc(source, entry, nonce, twRuntime);
+      if (hasExternalImports) {
+        const banner = `<div data-meinter-banner="1" style="position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:99999;background:#18181b;color:#facc15;border:1px solid rgba(250,204,21,0.45);border-radius:999px;padding:6px 14px;font:500 12px/1.3 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.45);">React/Vite project detected — click <strong>Start Live Preview</strong> in Attach Repo for full module HMR</div>`;
+        srcdoc = srcdoc.replace(/<\/body>/i, () => `${banner}</body>`);
+      }
+      return { srcdoc };
     }
-    return { srcdoc: buildHtmlSrcDoc(source, entry, nonce, twRuntime) };
+    const { inlineLocalHtmlAssets } = await import('../code-engine/static-inliner.js');
+    const inlined = await inlineLocalHtmlAssets({
+      html: source,
+      entryFile: entry,
+      readText: async (rel) => {
+        try {
+          return await this.readFile(rel);
+        } catch {
+          return null;
+        }
+      },
+      readDataUrl: async (rel) => {
+        try {
+          const { readFile } = await import('@tauri-apps/plugin-fs');
+          const bytes = await readFile(joinSafeLocalPath(this.#rootDir, rel));
+          const mime = guessAssetMime(rel);
+          let binary = '';
+          for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+          const b64 = typeof btoa === 'function' ? btoa(binary) : '';
+          return { dataUrl: `data:${mime};base64,${b64}`, size: bytes.byteLength };
+        } catch {
+          return null;
+        }
+      },
+    });
+    const { buildHtmlSrcDoc } = await import('../code-engine/instrumentation.js');
+    return { srcdoc: buildHtmlSrcDoc(inlined.html, entry, nonce, twRuntime) };
   }
 }
 

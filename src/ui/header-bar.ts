@@ -20,6 +20,13 @@ export interface MenuEntry {
   action?: () => void;
 }
 
+export interface ShuffleAxisLocks {
+  palette: boolean;
+  font: boolean;
+  radius: boolean;
+  spacing: boolean;
+}
+
 export interface HeaderBarActions {
   fileMenu: MenuEntry[];
   editMenu: MenuEntry[];
@@ -29,6 +36,10 @@ export interface HeaderBarActions {
   onRedo: () => void;
   onOpenPalette: () => void;
   onCopyAiContext: () => void;
+  onOpenAiModal?: () => void;
+  onShuffleNext?: (locks: ShuffleAxisLocks) => void;
+  onShufflePrev?: () => void;
+  onShuffleRedo?: () => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
@@ -44,6 +55,8 @@ export interface HeaderBarHandle {
   setActiveTool: (mode: EditorToolMode) => void;
   setActiveViewport: (preset: ViewportPresetId) => void;
   setUndoRedoState: (canUndo: boolean, canRedo: boolean) => void;
+  setShuffleState: (label: string, canPrev: boolean, canNext: boolean) => void;
+  getShuffleLocks: () => ShuffleAxisLocks;
 }
 
 const TOOL_ITEMS: ReadonlyArray<{ id: EditorToolMode; label: string; key: string }> = [
@@ -150,6 +163,104 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   redoBtn.title = 'Redo (Ctrl+Shift+Z)';
   redoBtn.addEventListener('click', actions.onRedo);
 
+  const shuffleLocks: ShuffleAxisLocks = { palette: false, font: false, radius: false, spacing: false };
+  const shuffleWrap = document.createElement('div');
+  shuffleWrap.className = 'mi-menu-wrap';
+
+  const shuffleBtn = document.createElement('button');
+  shuffleBtn.type = 'button';
+  shuffleBtn.className = 'mi-btn mi-btn-secondary mi-btn-sm';
+  shuffleBtn.textContent = 'Shuffle';
+  shuffleBtn.title = 'Style Shuffle Deck (R)';
+  shuffleBtn.setAttribute('aria-haspopup', 'dialog');
+  shuffleBtn.setAttribute('aria-expanded', 'false');
+
+  const shufflePop = document.createElement('div');
+  shufflePop.className = 'mi-menu-popup mi-shuffle-popover';
+  shufflePop.hidden = true;
+
+  const shuffleTitle = document.createElement('div');
+  shuffleTitle.className = 'mi-shuffle-title';
+  shuffleTitle.textContent = 'Curated Design Deck';
+
+  const shuffleMeta = document.createElement('div');
+  shuffleMeta.className = 'mi-motion-note';
+  shuffleMeta.textContent = 'Click Shuffle or press R';
+
+  const shuffleNav = document.createElement('div');
+  shuffleNav.className = 'mi-shuffle-nav';
+  const prevDeckBtn = document.createElement('button');
+  prevDeckBtn.type = 'button';
+  prevDeckBtn.className = 'mi-btn mi-btn-sm';
+  prevDeckBtn.textContent = '←';
+  prevDeckBtn.title = 'Previous deck';
+  prevDeckBtn.disabled = true;
+  prevDeckBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    actions.onShufflePrev?.();
+  });
+
+  const rollBtn = document.createElement('button');
+  rollBtn.type = 'button';
+  rollBtn.className = 'mi-btn mi-btn-primary mi-btn-sm';
+  rollBtn.textContent = 'Shuffle (R)';
+  rollBtn.style.flex = '1';
+  rollBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    actions.onShuffleNext?.({ ...shuffleLocks });
+  });
+
+  const nextDeckBtn = document.createElement('button');
+  nextDeckBtn.type = 'button';
+  nextDeckBtn.className = 'mi-btn mi-btn-sm';
+  nextDeckBtn.textContent = '→';
+  nextDeckBtn.title = 'Next deck';
+  nextDeckBtn.disabled = true;
+  nextDeckBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    actions.onShuffleRedo?.();
+  });
+  shuffleNav.append(prevDeckBtn, rollBtn, nextDeckBtn);
+
+  const lockRow = document.createElement('div');
+  lockRow.className = 'mi-shuffle-locks';
+  const axisDefs: ReadonlyArray<{ key: keyof ShuffleAxisLocks; label: string }> = [
+    { key: 'palette', label: 'Palette' },
+    { key: 'font', label: 'Font' },
+    { key: 'radius', label: 'Radius' },
+    { key: 'spacing', label: 'Spacing' },
+  ];
+  for (const ax of axisDefs) {
+    const lbtn = document.createElement('button');
+    lbtn.type = 'button';
+    lbtn.className = 'mi-chip';
+    lbtn.textContent = `Lock ${ax.label}`;
+    lbtn.setAttribute('aria-pressed', 'false');
+    lbtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      shuffleLocks[ax.key] = !shuffleLocks[ax.key];
+      lbtn.classList.toggle('is-active', shuffleLocks[ax.key]);
+      lbtn.setAttribute('aria-pressed', String(shuffleLocks[ax.key]));
+    });
+    lockRow.append(lbtn);
+  }
+
+  shufflePop.append(shuffleTitle, shuffleMeta, shuffleNav, lockRow);
+  shuffleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opening = shufflePop.hidden;
+    document.querySelectorAll('.mi-menu-popup').forEach((el) => ((el as HTMLElement).hidden = true));
+    shufflePop.hidden = !opening;
+    shuffleBtn.setAttribute('aria-expanded', String(opening));
+  });
+  document.addEventListener('click', (e) => {
+    if (!shuffleWrap.contains(e.target as Node)) {
+      shufflePop.hidden = true;
+      shuffleBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  shuffleWrap.append(shuffleBtn, shufflePop);
+
   const paletteBtn = document.createElement('button');
   paletteBtn.type = 'button';
   paletteBtn.className = 'mi-btn mi-btn-secondary mi-btn-sm';
@@ -160,9 +271,14 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   const aiBtn = document.createElement('button');
   aiBtn.type = 'button';
   aiBtn.className = 'mi-btn mi-btn-primary mi-btn-sm';
-  aiBtn.textContent = 'AI Context';
-  aiBtn.title = 'Copy AI Context for selected node (Ctrl+Shift+C)';
-  aiBtn.addEventListener('click', actions.onCopyAiContext);
+  aiBtn.textContent = actions.onOpenAiModal ? 'AI / MCP' : 'AI Context';
+  aiBtn.title = actions.onOpenAiModal
+    ? 'Open AI & MCP Studio (Wizard, Context, BYOK)'
+    : 'Copy AI Context for selected node (Ctrl+Shift+C)';
+  aiBtn.addEventListener('click', () => {
+    if (actions.onOpenAiModal) actions.onOpenAiModal();
+    else actions.onCopyAiContext();
+  });
 
   const winSep = document.createElement('span');
   winSep.className = 'mi-sep-v';
@@ -171,7 +287,7 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   const maxBtn = makeWinBtn('Maximize', ICON_WIN_MAX, actions.onToggleMaximize);
   const closeBtn = makeWinBtn('Close', ICON_WIN_CLOSE, actions.onClose, 'is-close');
 
-  right.append(undoBtn, redoBtn, paletteBtn, aiBtn, winSep, minBtn, maxBtn, closeBtn);
+  right.append(undoBtn, redoBtn, shuffleWrap, paletteBtn, aiBtn, winSep, minBtn, maxBtn, closeBtn);
   header.append(left, center, right);
 
   return {
@@ -206,6 +322,14 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
     setUndoRedoState(canUndo, canRedo) {
       undoBtn.disabled = !canUndo;
       redoBtn.disabled = !canRedo;
+    },
+    setShuffleState(label, canPrev, canNext) {
+      shuffleMeta.textContent = label;
+      prevDeckBtn.disabled = !canPrev;
+      nextDeckBtn.disabled = !canNext;
+    },
+    getShuffleLocks() {
+      return { ...shuffleLocks };
     },
   };
 }

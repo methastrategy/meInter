@@ -4,11 +4,15 @@
 
 const SHORTCUT_GROUPS: ReadonlyArray<{ title: string; items: ReadonlyArray<[string, string]> }> = [
   {
-    title: 'Editor Modes',
+    title: 'Editor Modes & Studio',
     items: [
       ['Select & Inspect', 'V'],
       ['Insert Block Mode', 'I'],
       ['Interactive Preview Mode', 'P'],
+      ['Style Shuffle (Curated Deck)', 'R'],
+      ['Motion Studio Tab', 'Ctrl+K → Motion'],
+      ['Live Audit HUD', 'Ctrl+K → Audit'],
+      ['Split Mobile + Desktop Canvas', 'Ctrl+K → Split'],
       ['Command Palette', 'Ctrl + K'],
     ],
   },
@@ -28,6 +32,9 @@ const SHORTCUT_GROUPS: ReadonlyArray<{ title: string; items: ReadonlyArray<[stri
       ['Inline Text Edit', 'Double-Click'],
       ['Commit Inline Edit', 'Enter / Blur'],
       ['Cancel Inline Edit', 'Escape'],
+      ['Duplicate Selected Element', 'Ctrl + D'],
+      ['Delete Selected Element', 'Del'],
+      ['Toggle Code & Diff Drawer', 'Ctrl + `'],
       ['Undo Last Patch', 'Ctrl + Z'],
       ['Redo Patch', 'Ctrl + Shift + Z / Ctrl + Y'],
     ],
@@ -37,7 +44,7 @@ const SHORTCUT_GROUPS: ReadonlyArray<{ title: string; items: ReadonlyArray<[stri
     items: [
       ['Attach Local Repo…', 'Ctrl + O'],
       ['Copy AI Context (Selected Node)', 'Ctrl + Shift + C'],
-      ['Download Current File', 'Ctrl + S'],
+      ['Save / Download Active File', 'Ctrl + S'],
       ['Toggle Left Dock', 'Ctrl + \\'],
     ],
   },

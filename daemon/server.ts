@@ -273,7 +273,7 @@ export function createDaemonServer(options: DaemonServerOptions = {}) {
 
     try {
       if (req.method === 'GET' && parsedUrl.pathname === '/api/health') {
-        sendJson(res, 200, { ok: true, version: '2.2.0', hasWorkspace: Boolean(activeWorkspace) }, origin);
+        sendJson(res, 200, { ok: true, version: '2.4.0', hasWorkspace: Boolean(activeWorkspace) }, origin);
         return;
       }
 
@@ -468,7 +468,9 @@ const isEntrypoint = Boolean(process.argv[1]) && path.resolve(process.argv[1]) =
 if (isEntrypoint) {
   const { server, token, host, port } = createDaemonServer();
   server.listen(port, host, () => {
-    console.log(`[meInter daemon] Listening on http://${host}:${port}`);
+    const addr = server.address();
+    const boundPort = addr && typeof addr === 'object' ? addr.port : port;
+    console.log(`[meInter daemon] Listening on http://${host}:${boundPort}`);
     console.log(`[meInter daemon] Token: ${token}`);
   });
 }

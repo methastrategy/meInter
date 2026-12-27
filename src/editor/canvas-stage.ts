@@ -119,6 +119,7 @@ export class CanvasStage {
   readonly #viewportBar = document.createElement('div');
   readonly #vpLabel = document.createElement('strong');
   readonly #splitBtn = document.createElement('button');
+  readonly #swapBtn = document.createElement('button');
   readonly #auditBadge = document.createElement('button');
   readonly #pinBtns = new Map<string, HTMLButtonElement>();
   readonly #canvasRow = document.createElement('div');
@@ -144,6 +145,7 @@ export class CanvasStage {
   #zoom = 1;
   #autoFit = true;
   #splitMode = false;
+  #splitSwapped = false;
   #statePin: StatePinConfig = { hover: false, focus: false, reducedMotion: false, theme: 'auto', textZoom: 100 };
   #lastTarget: { srcdoc?: string; src?: string } | null = null;
   #selectedNode: SelectedNodeInfo | null = null;
@@ -186,6 +188,13 @@ export class CanvasStage {
     this.#splitBtn.setAttribute('aria-pressed', 'false');
     this.#splitBtn.addEventListener('click', () => this.setSplitMode(!this.#splitMode));
 
+    this.#swapBtn.type = 'button';
+    this.#swapBtn.className = 'mi-vp-tool-btn';
+    this.#swapBtn.textContent = 'Swap';
+    this.#swapBtn.title = 'Swap Primary (editable) ↔ Secondary preview';
+    this.#swapBtn.hidden = true;
+    this.#swapBtn.addEventListener('click', () => this.swapSplitPrimary());
+
     const hoverPin = makeBarBtn(':hover', 'Simulate :hover styles', () => this.setStatePin({ hover: !this.#statePin.hover }));
     const focusPin = makeBarBtn(':focus', 'Simulate :focus-visible outline', () => this.setStatePin({ focus: !this.#statePin.focus }));
     const rmPin = makeBarBtn('RM', 'Simulate prefers-reduced-motion: reduce', () => this.setStatePin({ reducedMotion: !this.#statePin.reducedMotion }));
@@ -212,6 +221,7 @@ export class CanvasStage {
       this.#vpLabel,
       makeBarSep(),
       this.#splitBtn,
+      this.#swapBtn,
       makeBarSep(),
       hoverPin,
       focusPin,
@@ -320,13 +330,24 @@ export class CanvasStage {
     this.#splitMode = enabled;
     this.#splitBtn.classList.toggle('is-active', enabled);
     this.#splitBtn.setAttribute('aria-pressed', String(enabled));
+    this.#swapBtn.hidden = !enabled;
     this.#splitScaler.hidden = !enabled;
     this.#canvasRow.classList.toggle('is-split', enabled);
+    if (!enabled) this.#splitSwapped = false;
     if (enabled && this.#lastTarget) {
       this.#loadIntoFrame(this.#splitIframe, this.#lastTarget, true);
     }
     this.applyViewport();
     this.#callbacks.onSplitChange?.(enabled);
+  }
+
+  swapSplitPrimary(): void {
+    if (!this.#splitMode) return;
+    this.#splitSwapped = !this.#splitSwapped;
+    this.#swapBtn.classList.toggle('is-active', this.#splitSwapped);
+    this.#swapBtn.setAttribute('aria-pressed', String(this.#splitSwapped));
+    this.#splitLabel.textContent = this.#splitSwapped ? 'Desktop 1280px (Preview)' : 'Mobile 390px (Preview)';
+    this.applyViewport();
   }
 
   setStatePin(partial: Partial<StatePinConfig>): void {
@@ -513,28 +534,28 @@ export class CanvasStage {
     const px = VIEWPORT_WIDTHS[this.#viewport];
     const stageWidth = this.element.clientWidth > 80 ? this.element.clientWidth - 40 : (px ?? 1280);
     if (this.#splitMode) {
-      const mobileW = 390;
+      const primaryW = this.#splitSwapped ? 390 : (px ?? 1280);
+      const secondaryW = this.#splitSwapped ? 1280 : 390;
       const baseH = 700;
-      const desktopW = px ?? 1280;
       const gap = 16;
-      const scale = Math.max(0.28, Math.min(1, Math.floor(((stageWidth - gap) / (mobileW + desktopW)) * 100) / 100));
+      const scale = Math.max(0.28, Math.min(1, Math.floor(((stageWidth - gap) / (primaryW + secondaryW)) * 100) / 100));
       const splitBox = this.#splitScaler.querySelector('.mi-viewport-scaler') as HTMLElement | null;
       if (splitBox) {
-        splitBox.style.width = `${Math.round(mobileW * scale)}px`;
+        splitBox.style.width = `${Math.round(secondaryW * scale)}px`;
         splitBox.style.height = `${Math.round(baseH * scale)}px`;
       }
-      this.#splitWrap.style.width = `${mobileW}px`;
+      this.#splitWrap.style.width = `${secondaryW}px`;
       this.#splitWrap.style.height = `${baseH}px`;
       this.#splitWrap.style.transform = scale === 1 ? '' : `scale(${scale})`;
 
-      this.#frameWrap.style.width = `${desktopW}px`;
+      this.#frameWrap.style.width = `${primaryW}px`;
       this.#frameWrap.style.height = `${baseH}px`;
       this.#frameWrap.style.minHeight = '';
       this.#frameWrap.style.transform = scale === 1 ? '' : `scale(${scale})`;
-      this.#frameScaler.style.width = `${Math.round(desktopW * scale)}px`;
+      this.#frameScaler.style.width = `${Math.round(primaryW * scale)}px`;
       this.#frameScaler.style.height = `${Math.round(baseH * scale)}px`;
       this.#zoom = scale;
-      this.#vpLabel.textContent = `Split 390+${desktopW} · ${Math.round(scale * 100)}%`;
+      this.#vpLabel.textContent = `Split ${primaryW}* + ${secondaryW} · ${Math.round(scale * 100)}%`;
       return;
     }
 
