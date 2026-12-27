@@ -17,6 +17,7 @@ import {
   makePatchResult,
   patchHtmlClasses,
   patchHtmlText,
+  reorderHtmlNode,
   scanHtmlOpenTags,
   type HtmlTagMatch,
 } from './html-patcher.js';
@@ -31,6 +32,7 @@ export {
   insertHtmlBlock,
   patchHtmlClasses,
   patchHtmlText,
+  reorderHtmlNode,
   scanHtmlOpenTags,
   type HtmlTagMatch,
 };
@@ -388,6 +390,64 @@ export function duplicateJsxNode(
 
   if (skipped || !edit) return makePatchResult(file, source, source, skipped ?? 'not-found');
   return makePatchResult(file, source, applyRanges(source, [edit]));
+}
+
+export function reorderJsxNode(
+  source: string,
+  file: string,
+  dragLine: number,
+  dragCol: number,
+  targetLine: number,
+  targetCol: number,
+  position: 'before' | 'after',
+): PatchResult {
+  if (dragLine === targetLine && dragCol === targetCol) {
+    return makePatchResult(file, source, source, 'no-op');
+  }
+  const ast = parseJsx(source, file);
+  let dragNode: { start: number; end: number; isRoot: boolean } | null = null;
+  let targetNode: { start: number; end: number; isRoot: boolean } | null = null;
+
+  traverse(ast, {
+    JSXElement(path) {
+      const loc = path.node.openingElement.loc?.start;
+      if (!loc || path.node.start == null || path.node.end == null) return;
+      const parentType = path.parent?.type;
+      const isRoot = parentType !== 'JSXElement' && parentType !== 'JSXFragment';
+      if (loc.line === dragLine && loc.column + 1 === dragCol) {
+        dragNode = { start: path.node.start, end: path.node.end, isRoot };
+      }
+      if (loc.line === targetLine && loc.column + 1 === targetCol) {
+        targetNode = { start: path.node.start, end: path.node.end, isRoot };
+      }
+    },
+  });
+
+  if (!dragNode || !targetNode) return makePatchResult(file, source, source, 'not-found');
+  const d: { start: number; end: number; isRoot: boolean } = dragNode;
+  const t: { start: number; end: number; isRoot: boolean } = targetNode;
+  if (d.isRoot || t.isRoot) return makePatchResult(file, source, source, 'root-element');
+  if (t.start >= d.start && t.end <= d.end) {
+    return makePatchResult(file, source, source, 'invalid-target');
+  }
+
+  const snippet = source.slice(d.start, d.end);
+  const targetIndent = lineIndentAt(source, t.start);
+  const delRange = expandStandaloneDeleteRange(source, d.start, d.end);
+  const insertAt = position === 'before' ? t.start : t.end;
+  const insertText = position === 'before'
+    ? `${snippet}\n${targetIndent}`
+    : `\n${targetIndent}${snippet}`;
+
+  if (insertAt > delRange.start && insertAt < delRange.end) {
+    return makePatchResult(file, source, source, 'invalid-target');
+  }
+
+  const after = applyRanges(source, [
+    { start: delRange.start, end: delRange.end, text: '' },
+    { start: insertAt, end: insertAt, text: insertText },
+  ]);
+  return makePatchResult(file, source, after);
 }
 
 export function inspectJsxClassMode(source: string, file: string, line: number, col: number): EditableClassMode {

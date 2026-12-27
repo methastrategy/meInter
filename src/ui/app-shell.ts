@@ -12,7 +12,9 @@ import {
   insertHtmlBlock,
   patchHtmlClasses,
   patchHtmlText,
+  reorderHtmlNode,
 } from '../code-engine/html-patcher.js';
+import { createZipArchive, prepareExportFiles } from '../code-engine/zip-export.js';
 import { CommandHistory } from '../code-engine/history.js';
 import { getStarterTemplate, type BlockPaletteItem } from '../code-engine/templates.js';
 import {
@@ -145,6 +147,7 @@ export class MeInterApp {
 
     this.#treePanel = new TreePanel({
       onSelectNode: (id) => this.#stage.selectById(id),
+      onReorderNode: (dragId, targetId, position) => void this.#reorderNodes(dragId, targetId, position),
       onInsertBlock: (block) => {
         if (this.#selectedNode) {
           void this.#insertBlockInto(this.#selectedNode.id, block);
@@ -156,10 +159,28 @@ export class MeInterApp {
       },
       onOpenFile: (path) => {
         this.#activeFile = path;
-        this.#treePanel.setFiles(this.#client?.getSnapshot().files ?? [], path);
+        const kind = detectFileKind(path);
+        const isVfs = this.#client?.backend === 'vfs';
+        if (isVfs && (kind === 'html' || kind === 'tsx' || kind === 'jsx')) {
+          try {
+            this.#vfs.setEntryFile(path);
+            this.#selectedNode = null;
+            this.#stage.clearSelection();
+            this.#treePanel.setSelectedId(null);
+            this.#inspector.setNode(null);
+            this.#refreshPreview(false);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Failed to open page', 'error');
+          }
+        }
+        this.#treePanel.setFiles(this.#client?.getSnapshot().files ?? [], path, isVfs);
         void this.#syncCodeDrawer();
         this.#updateStatus();
       },
+      onCreatePage: (name) => this.#createPage(name),
+      onRenameFile: (oldPath, newName) => this.#renameFile(oldPath, newName),
+      onDeleteFile: (path) => this.#deleteFile(path),
+      onExportZip: () => void this.#exportZip(),
     });
 
     this.#inspector = new CodeInspectorPanel({
@@ -184,6 +205,7 @@ export class MeInterApp {
       { id: 'attach-repo', label: 'Attach Existing Repo…', shortcut: 'Ctrl+O', action: () => this.#openConnect('attach') },
       { id: 'div-1', label: '', divider: true },
       { id: 'download-file', label: 'Download Active File', shortcut: 'Ctrl+S', action: () => void this.#downloadActiveFile() },
+      { id: 'export-zip', label: 'Export Project ZIP', action: () => void this.#exportZip() },
       { id: 'copy-ai', label: 'Copy AI Context', shortcut: 'Ctrl+Shift+C', action: () => void this.#copyAiContext() },
     ];
 
@@ -391,7 +413,7 @@ export class MeInterApp {
         this.#latestDiff = '';
         this.#dirty = false;
         recordRecentWorkspace({ id: `repo:${snap.rootDir}`, name: snap.name, mode: snap.mode, entryFile: snap.entryFile });
-        this.#treePanel.setFiles(snap.files, this.#activeFile);
+        this.#treePanel.setFiles(snap.files, this.#activeFile, false);
         this.#selectedNode = null;
         this.#stage.clearSelection();
         this.#treePanel.setSelectedId(null);
@@ -414,7 +436,7 @@ export class MeInterApp {
         this.#client = daemon;
         this.#activeFile = snap.entryFile;
         this.#history.clear();
-        this.#treePanel.setFiles(snap.files, this.#activeFile);
+        this.#treePanel.setFiles(snap.files, this.#activeFile, false);
         this.#selectedNode = null;
         this.#stage.clearSelection();
         this.#treePanel.setSelectedId(null);
@@ -443,7 +465,7 @@ export class MeInterApp {
     this.#header.setUndoRedoState(false, false);
     this.#header.setModeBadge('builder');
     this.#header.setTitle(snap.name, false);
-    this.#treePanel.setFiles(snap.files, this.#activeFile);
+    this.#treePanel.setFiles(snap.files, this.#activeFile, true);
     this.#stage.clearSelection();
     this.#treePanel.setSelectedId(null);
     this.#inspector.setNode(null);
@@ -467,7 +489,11 @@ export class MeInterApp {
     if (route === 'home') this.#homeView.refresh();
     if (route === 'diff') this.#renderFullDiffView();
     if (route === 'editor' && this.#client) {
-      this.#treePanel.setFiles(this.#client.getSnapshot().files, this.#activeFile);
+      this.#treePanel.setFiles(
+        this.#client.getSnapshot().files,
+        this.#activeFile,
+        this.#client.backend === 'vfs',
+      );
       this.#stage.applyViewport();
     }
     this.#updateStatus();
@@ -497,17 +523,145 @@ export class MeInterApp {
     const seq = ++this.#previewSeq;
     const client = this.#client;
     const nonce = this.#stage.nonce;
-    const entryKind = detectFileKind(client.getSnapshot().entryFile);
-    if (client.backend === 'daemon' || entryKind === 'html') {
+    if (client.backend === 'daemon') {
       this.#stage.loadPreview(client.getPreviewContent(nonce), { preserveSelection });
       return;
     }
-    void client.getPreviewContentAsync(nonce).then((preview) => {
+    const targetFile = this.#activeFile;
+    void client.getPreviewContentAsync(nonce, targetFile).then((preview) => {
       if (seq !== this.#previewSeq || this.#client !== client) return;
       this.#stage.loadPreview(preview, { preserveSelection });
     }).catch((err) => {
       showToast(err instanceof Error ? err.message : 'Failed to build preview', 'error');
     });
+  }
+
+  async #reorderNodes(dragId: string, targetId: string, position: 'before' | 'after'): Promise<void> {
+    if (!this.#client) return;
+    const dragLoc = parseSourceId(dragId);
+    const targetLoc = parseSourceId(targetId);
+    if (!dragLoc || !targetLoc || dragLoc.file !== targetLoc.file) {
+      showToast('Can only reorder elements within the same file', 'error');
+      return;
+    }
+    const source = await this.#client.readFile(dragLoc.file);
+    const kind = detectFileKind(dragLoc.file);
+    const result =
+      kind === 'html'
+        ? reorderHtmlNode(source, dragLoc.file, dragLoc.line, dragLoc.col, targetLoc.line, targetLoc.col, position)
+        : kind === 'tsx' || kind === 'jsx'
+          ? (await loadJsxPatcher()).reorderJsxNode(source, dragLoc.file, dragLoc.line, dragLoc.col, targetLoc.line, targetLoc.col, position)
+          : null;
+
+    if (!result || !result.changed) {
+      if (result?.skippedReason === 'invalid-target') {
+        showToast('Cannot drop an element inside itself', 'error');
+      } else if (result?.skippedReason === 'root-element') {
+        showToast('Cannot reorder root element', 'error');
+      }
+      return;
+    }
+    this.#selectedNode = null;
+    this.#stage.clearSelection();
+    this.#treePanel.setSelectedId(null);
+    this.#inspector.setNode(null);
+    await this.#commitPatch(dragLoc.file, source, result.after, result.diff, `Reorder element`);
+    showToast('Reordered element', 'success');
+  }
+
+  #createPage(rawName: string): void {
+    if (!this.#client || this.#client.backend !== 'vfs') return;
+    try {
+      const path = this.#vfs.createPage(rawName);
+      this.#vfs.setEntryFile(path);
+      this.#activeFile = path;
+      this.#selectedNode = null;
+      this.#stage.clearSelection();
+      this.#treePanel.setSelectedId(null);
+      this.#inspector.setNode(null);
+      this.#treePanel.setFiles(this.#vfs.listFiles(), path, true);
+      this.#refreshPreview(false);
+      void this.#syncCodeDrawer();
+      this.#updateStatus();
+      showToast(`Created ${path}`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to create page', 'error');
+    }
+  }
+
+  #renameFile(oldPath: string, newName: string): void {
+    if (!this.#client || this.#client.backend !== 'vfs') return;
+    try {
+      const next = this.#vfs.renameFile(oldPath, newName);
+      if (this.#activeFile === oldPath) this.#activeFile = next;
+      this.#treePanel.setFiles(this.#vfs.listFiles(), this.#activeFile, true);
+      void this.#syncCodeDrawer();
+      this.#updateStatus();
+      showToast(`Renamed to ${next}`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to rename file', 'error');
+    }
+  }
+
+  #deleteFile(path: string): void {
+    if (!this.#client || this.#client.backend !== 'vfs') return;
+    try {
+      this.#vfs.deleteFile(path);
+      if (this.#activeFile === path) {
+        this.#activeFile = this.#vfs.entryFile;
+        this.#selectedNode = null;
+        this.#stage.clearSelection();
+        this.#treePanel.setSelectedId(null);
+        this.#inspector.setNode(null);
+        this.#refreshPreview(false);
+      }
+      this.#treePanel.setFiles(this.#vfs.listFiles(), this.#activeFile, true);
+      void this.#syncCodeDrawer();
+      this.#updateStatus();
+      showToast(`Deleted ${path}`, 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete file', 'error');
+    }
+  }
+
+  async #exportZip(): Promise<void> {
+    if (!this.#client) {
+      showToast('Open a workspace first to export ZIP', 'info');
+      return;
+    }
+    try {
+      const fileMap: Record<string, string> =
+        this.#client.backend === 'vfs'
+          ? this.#vfs.getAllFiles()
+          : await this.#collectDaemonFiles();
+      const prepared = prepareExportFiles(fileMap, { includeTailwindCdn: true });
+      const zipBytes = createZipArchive(prepared);
+      const copy = new Uint8Array(zipBytes.byteLength);
+      copy.set(zipBytes);
+      const blob = new Blob([copy], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const slug = this.#client.getSnapshot().name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'meinter-export';
+      a.href = url;
+      a.download = `${slug}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${a.download} (${Object.keys(prepared).length} files)`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ZIP export failed', 'error');
+    }
+  }
+
+  async #collectDaemonFiles(): Promise<Record<string, string>> {
+    if (!this.#client) return {};
+    const out: Record<string, string> = {};
+    const list = await this.#client.listFiles();
+    for (const f of list) {
+      if (f.kind === 'html' || f.kind === 'tsx' || f.kind === 'jsx' || f.kind === 'css' || f.kind === 'json') {
+        out[f.path] = await this.#client.readFile(f.path);
+      }
+    }
+    return out;
   }
 
   async #syncCodeDrawer(): Promise<void> {
@@ -773,6 +927,7 @@ export class MeInterApp {
       { id: 'drawer', label: 'Toggle Code & Diff Drawer', group: 'View', shortcut: 'Ctrl+`', run: () => this.#codeDrawer.toggle() },
       { id: 'ai', label: 'Copy AI Context', group: 'AI Bridge', shortcut: 'Ctrl+Shift+C', run: () => void this.#copyAiContext() },
       { id: 'dl', label: 'Download Active File', group: 'Export', shortcut: 'Ctrl+S', run: () => void this.#downloadActiveFile() },
+      { id: 'zip', label: 'Export Project ZIP', group: 'Export', run: () => void this.#exportZip() },
     ];
     openCommandPalette(cmds);
   }

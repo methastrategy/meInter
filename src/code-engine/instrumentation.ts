@@ -40,23 +40,34 @@ export function instrumentHtml(source: string, filePath: string): string {
   return applyRanges(source, edits);
 }
 
+const TAILWIND_BASE_STYLE = `@layer base{html,body{background:#09090b;color-scheme:dark;margin:0;font-family:'IBM Plex Sans Thai','Plus Jakarta Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased}button{cursor:pointer}}`;
+
 /**
  * Builds a complete offline-safe HTML `srcdoc` string for Builder Mode preview.
+ * When `tailwindRuntimeScript` is provided, injects Tailwind CSS v4 browser runtime
+ * (with `@layer base` defaults so `@layer utilities` always wins specificity).
  */
-export function buildHtmlSrcDoc(htmlSource: string, filePath: string, nonce: string): string {
+export function buildHtmlSrcDoc(
+  htmlSource: string,
+  filePath: string,
+  nonce: string,
+  tailwindRuntimeScript?: string,
+): string {
   const instrumented = instrumentHtml(htmlSource, filePath);
-  const styleTag = `<style data-meinter-preview>html,body{background:#09090b;color-scheme:dark}\n${OFFLINE_PREVIEW_CSS}</style>`;
+  const styleTag = tailwindRuntimeScript
+    ? `<style data-meinter-preview>${TAILWIND_BASE_STYLE}</style>\n<script data-meinter-tw>${tailwindRuntimeScript.replace(/<\/script/gi, '<\\/script')}</script>`
+    : `<style data-meinter-preview>html,body{background:#09090b;color-scheme:dark}\n${OFFLINE_PREVIEW_CSS}</style>`;
   const bridgeTag = `<script data-meinter-bridge>${getFrameBridgeScript(nonce)}</script>`;
 
   let doc = instrumented;
   if (/<\/head>/i.test(doc)) {
-    doc = doc.replace(/<\/head>/i, `${styleTag}\n</head>`);
+    doc = doc.replace(/<\/head>/i, () => `${styleTag}\n</head>`);
   } else {
     doc = `${styleTag}\n${doc}`;
   }
 
   if (/<\/body>/i.test(doc)) {
-    doc = doc.replace(/<\/body>/i, `${bridgeTag}\n</body>`);
+    doc = doc.replace(/<\/body>/i, () => `${bridgeTag}\n</body>`);
   } else {
     doc = `${doc}\n${bridgeTag}`;
   }

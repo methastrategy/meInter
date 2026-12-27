@@ -5,6 +5,7 @@
  */
 
 import { buildHtmlSrcDoc } from '../code-engine/instrumentation.js';
+import { loadTailwindBrowserRuntime } from '../code-engine/tailwind-runtime.js';
 import { VirtualWorkspace } from '../code-engine/vfs.js';
 import {
   detectFileKind,
@@ -21,8 +22,8 @@ export interface WorkspaceClient {
   listFiles(): Promise<WorkspaceFileEntry[]>;
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string, expectedBefore?: string): Promise<void>;
-  getPreviewContent(nonce: string): { srcdoc?: string; src?: string };
-  getPreviewContentAsync(nonce: string): Promise<{ srcdoc?: string; src?: string }>;
+  getPreviewContent(nonce: string, targetFile?: string): { srcdoc?: string; src?: string };
+  getPreviewContentAsync(nonce: string, targetFile?: string): Promise<{ srcdoc?: string; src?: string }>;
 }
 
 export class VfsWorkspaceClient implements WorkspaceClient {
@@ -60,21 +61,22 @@ export class VfsWorkspaceClient implements WorkspaceClient {
     this.#vfs.writeFile(path, content);
   }
 
-  getPreviewContent(nonce: string): { srcdoc: string } {
-    const entry = this.#vfs.entryFile;
+  getPreviewContent(nonce: string, targetFile?: string): { srcdoc: string } {
+    const entry = targetFile && this.#vfs.hasFile(targetFile) ? targetFile : this.#vfs.entryFile;
     const source = this.#vfs.readFile(entry);
     return { srcdoc: buildHtmlSrcDoc(source, entry, nonce) };
   }
 
-  async getPreviewContentAsync(nonce: string): Promise<{ srcdoc: string }> {
-    const entry = this.#vfs.entryFile;
+  async getPreviewContentAsync(nonce: string, targetFile?: string): Promise<{ srcdoc: string }> {
+    const entry = targetFile && this.#vfs.hasFile(targetFile) ? targetFile : this.#vfs.entryFile;
     const source = this.#vfs.readFile(entry);
     const kind = detectFileKind(entry);
+    const twRuntime = await loadTailwindBrowserRuntime().catch(() => undefined);
     if (kind === 'tsx' || kind === 'jsx') {
       const { buildReactVfsSrcDoc } = await import('../code-engine/instrumentation-jsx.js');
-      return { srcdoc: buildReactVfsSrcDoc(source, entry, nonce) };
+      return { srcdoc: buildReactVfsSrcDoc(source, entry, nonce, twRuntime) };
     }
-    return { srcdoc: buildHtmlSrcDoc(source, entry, nonce) };
+    return { srcdoc: buildHtmlSrcDoc(source, entry, nonce, twRuntime) };
   }
 }
 

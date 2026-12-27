@@ -30,4 +30,26 @@ describe('CommandHistory & VirtualWorkspace', () => {
     expect(vfs.readFile('src/App.tsx')).not.toContain('data-meinter-id');
     expect(vfs.listFiles().some((f) => f.path === 'package.json')).toBe(true);
   });
+
+  it('creates, renames, switches, and deletes multi-page HTML files safely', () => {
+    const vfs = new VirtualWorkspace();
+    vfs.loadTemplate('html-hero');
+
+    const added = vfs.createPage('pricing');
+    expect(added).toBe('pricing.html');
+    expect(vfs.hasFile('pricing.html')).toBe(true);
+    expect(vfs.readFile('pricing.html')).not.toContain('data-meinter-id');
+
+    vfs.setEntryFile('pricing.html');
+    expect(vfs.entryFile).toBe('pricing.html');
+
+    const renamed = vfs.renameFile('pricing.html', 'plans');
+    expect(renamed).toBe('plans.html');
+    expect(vfs.entryFile).toBe('plans.html');
+
+    vfs.deleteFile('plans.html');
+    expect(vfs.hasFile('plans.html')).toBe(false);
+    expect(vfs.entryFile).toBe('index.html');
+    expect(() => vfs.deleteFile('index.html')).toThrow(/last remaining/i);
+  });
 });

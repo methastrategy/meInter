@@ -50,7 +50,12 @@ export function instrumentJsxModule(source: string, filePath: string): string {
  * Maps every rendered element's `data-meinter-id` back to its EXACT `.tsx` line:col so editing
  * inside the browser preview patches the real `src/App.tsx` file seamlessly.
  */
-export function buildReactVfsSrcDoc(tsxSource: string, filePath: string, nonce: string): string {
+export function buildReactVfsSrcDoc(
+  tsxSource: string,
+  filePath: string,
+  nonce: string,
+  tailwindRuntimeScript?: string,
+): string {
   const plugins: ParserPlugin[] = ['jsx'];
   if (!filePath.toLowerCase().endsWith('.jsx')) plugins.push('typescript');
 
@@ -106,12 +111,16 @@ export function buildReactVfsSrcDoc(tsxSource: string, filePath: string, nonce: 
     markup = `<pre class="p-6 text-rose-400 text-sm">Failed to parse ${escapeHtmlAttr(filePath)}</pre>`;
   }
 
+  const styleBlock = tailwindRuntimeScript
+    ? `<style data-meinter-preview>@layer base{html,body{background:#09090b;color-scheme:dark;margin:0;font-family:'IBM Plex Sans Thai','Plus Jakarta Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased}button{cursor:pointer}}</style>\n  <script data-meinter-tw>${tailwindRuntimeScript.replace(/<\/script/gi, '<\\/script')}</script>`
+    : `<style data-meinter-preview>html,body{background:#09090b;color-scheme:dark}\n${OFFLINE_PREVIEW_CSS}</style>`;
+
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <style data-meinter-preview>html,body{background:#09090b;color-scheme:dark}\n${OFFLINE_PREVIEW_CSS}</style>
+  ${styleBlock}
 </head>
 <body class="bg-zinc-950 text-zinc-100">
 ${markup}

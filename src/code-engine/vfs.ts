@@ -125,9 +125,96 @@ export class VirtualWorkspace {
     this.persist();
   }
 
+  setEntryFile(path: string): void {
+    const key = normalizeVfsPath(path);
+    if (!this.#files.has(key)) throw new Error(`File not found in VFS: ${key}`);
+    this.#entryFile = key;
+    this.persist();
+  }
+
+  getAllFiles(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of this.#files) out[k] = v;
+    return out;
+  }
+
+  createPage(rawName: string, content?: string): string {
+    const cleaned = normalizeVfsPath(rawName.trim())
+      .replace(/[^a-zA-Z0-9._\-/]/g, '-')
+      .replace(/\/+/g, '/');
+    if (!cleaned || cleaned.includes('..')) {
+      throw new Error('Invalid page filename');
+    }
+    const path = /\.html?$/i.test(cleaned) ? cleaned : `${cleaned}.html`;
+    if (this.#files.has(path)) {
+      throw new Error(`Page already exists: ${path}`);
+    }
+    const title = path.split('/').pop()?.replace(/\.html?$/i, '') || 'Page';
+    this.#files.set(path, content ?? buildBlankPageHtml(title));
+    this.#dirty = true;
+    this.persist();
+    return path;
+  }
+
+  renameFile(oldPath: string, rawNewName: string): string {
+    const from = normalizeVfsPath(oldPath);
+    if (!this.#files.has(from)) throw new Error(`File not found in VFS: ${from}`);
+    const cleaned = normalizeVfsPath(rawNewName.trim())
+      .replace(/[^a-zA-Z0-9._\-/]/g, '-')
+      .replace(/\/+/g, '/');
+    if (!cleaned || cleaned.includes('..')) throw new Error('Invalid filename');
+    const to = /\.html?$/i.test(from) && !/\.html?$/i.test(cleaned) ? `${cleaned}.html` : cleaned;
+    if (to === from) return from;
+    if (this.#files.has(to)) throw new Error(`File already exists: ${to}`);
+    const content = this.#files.get(from)!;
+    this.#files.delete(from);
+    this.#files.set(to, content);
+    if (this.#entryFile === from) this.#entryFile = to;
+    this.#dirty = true;
+    this.persist();
+    return to;
+  }
+
+  deleteFile(path: string): void {
+    const key = normalizeVfsPath(path);
+    if (!this.#files.has(key)) throw new Error(`File not found in VFS: ${key}`);
+    if (this.#files.size <= 1) throw new Error('Cannot delete the last remaining file');
+    this.#files.delete(key);
+    if (this.#entryFile === key) {
+      const next = [...this.#files.keys()].sort((a, b) => a.localeCompare(b))[0];
+      this.#entryFile = next;
+    }
+    this.#dirty = true;
+    this.persist();
+  }
+
   markSaved(): void {
     this.#dirty = false;
   }
+}
+
+export function buildBlankPageHtml(title: string): string {
+  const safeTitle = title.replace(/[&<>"']/g, (c) =>
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;',
+  );
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle}</title>
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100 p-8">
+  <main class="max-w-3xl mx-auto flex flex-col gap-6">
+    <section class="flex flex-col gap-4 p-8 rounded-2xl bg-zinc-900 border border-zinc-800">
+      <span class="w-fit px-3 py-1 rounded-full bg-zinc-800 text-lime-400 text-xs font-medium">New Page</span>
+      <h1 class="text-4xl font-bold text-white m-0">${safeTitle}</h1>
+      <p class="text-base text-zinc-400 m-0">Start editing this page visually or switch to another page from the Files tab.</p>
+    </section>
+  </main>
+</body>
+</html>
+`;
 }
 
 export function normalizeVfsPath(p: string): string {

@@ -36,11 +36,25 @@ describe('instrumentation', () => {
     expect(reactDoc).toContain('nonce-2');
   });
 
+  it('injects Tailwind v4 browser runtime script safely inside @layer base without expanding $ patterns', () => {
+    const htmlDoc = buildHtmlSrcDoc(
+      '<head><title>TW</title></head><body><div class="bg-[#123456]">Hi</div></body>',
+      'index.html',
+      'nonce-tw',
+      `window.__tw="</script>$'$&$$";`,
+    );
+    expect(htmlDoc).toContain('data-meinter-tw');
+    expect(htmlDoc).toContain('@layer base');
+    expect(htmlDoc).toContain('<\\/script');
+    expect(htmlDoc).toContain(`$'$&$$`);
+    expect(htmlDoc).not.toContain('.p-4{padding:16px}');
+  });
+
   it('emits syntactically valid frame bridge script with rAF hover throttling and deduplication', () => {
     const script = getFrameBridgeScript('nonce-raf', 'http://127.0.0.1:5184');
     expect(() => new Function(script)).not.toThrow();
     expect(script).toContain('requestAnimationFrame(flushHover)');
-    expect(script).toContain('if (nextId === lastHoverId) return;');
+    expect(script).toContain('nextId === lastHoverId && altKey === lastAltKey');
     expect(script).toContain('cancelPendingHover()');
   });
 });

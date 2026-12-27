@@ -62,7 +62,7 @@ export interface PatchResult {
   after: string;
   diff: string;
   changed: boolean;
-  skippedReason?: 'not-found' | 'dynamic-expression' | 'unsupported-file' | 'no-op' | 'root-element';
+  skippedReason?: 'not-found' | 'dynamic-expression' | 'unsupported-file' | 'no-op' | 'root-element' | 'invalid-target';
 }
 
 export interface AiContextPayload {
@@ -108,7 +108,7 @@ export type BridgeHostToFrame =
 export type BridgeFrameToHost =
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:ready' }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:tree'; tree: DomTreeNode[] }
-  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:hover'; id: string | null; tag?: string; rect?: DOMRectLike }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:hover'; id: string | null; tag?: string; rect?: DOMRectLike; altKey?: boolean }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:select'; node: SelectedNodeInfo | null }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:insert-target'; node: SelectedNodeInfo }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:rect-update'; id: string; rect: DOMRectLike }

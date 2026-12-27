@@ -15,13 +15,16 @@ export {
   insertJsxBlock,
   deleteJsxNode,
   duplicateJsxNode,
+  reorderJsxNode,
   patchHtmlClasses,
   patchHtmlText,
   insertHtmlBlock,
   deleteHtmlNode,
   duplicateHtmlNode,
+  reorderHtmlNode,
   createUnifiedDiff,
 } from './code-engine/ast-patcher.js';
+export { crc32, createZipArchive, prepareExportFiles } from './code-engine/zip-export.js';
 export { buildAiContext, formatAiContextMarkdown } from './code-engine/ai-context.js';
 export { CommandHistory } from './code-engine/history.js';
 export { VirtualWorkspace } from './code-engine/vfs.js';

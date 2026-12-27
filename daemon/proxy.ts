@@ -132,7 +132,7 @@ function injectHtmlIds(source: string, filePath: string): string {
 
 function injectBridge(html: string, bridgeScript: string): string {
   const tag = `<script data-meinter-bridge>${bridgeScript}</script>`;
-  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${tag}\n</body>`);
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, () => `${tag}\n</body>`);
   return `${html}\n${tag}`;
 }
 

@@ -27,6 +27,83 @@ export interface CanvasStageCallbacks {
   onInlineCommit: (id: string, text: string) => void;
 }
 
+export interface RedlineGuide {
+  axis: 'x' | 'y';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  distance: number;
+}
+
+/**
+ * Pure geometric spacing calculator between a selected box and a hovered target box.
+ * Computes crisp horizontal & vertical pixel gaps (or edge offsets when nested/overlapping).
+ */
+export function computeRedlineGuides(from: DOMRectLike, to: DOMRectLike): RedlineGuide[] {
+  const guides: RedlineGuide[] = [];
+  const fRight = from.x + from.width;
+  const fBottom = from.y + from.height;
+  const tRight = to.x + to.width;
+  const tBottom = to.y + to.height;
+  const fMidX = from.x + from.width / 2;
+  const fMidY = from.y + from.height / 2;
+  const tMidX = to.x + to.width / 2;
+  const tMidY = to.y + to.height / 2;
+
+  const isInside =
+    from.x >= to.x && fRight <= tRight && from.y >= to.y && fBottom <= tBottom;
+  const contains =
+    to.x >= from.x && tRight <= fRight && to.y >= from.y && tBottom <= fBottom;
+
+  if (isInside || contains) {
+    const inner = isInside ? from : to;
+    const outer = isInside ? to : from;
+    const iMidX = inner.x + inner.width / 2;
+    const iMidY = inner.y + inner.height / 2;
+    const topD = Math.round(inner.y - outer.y);
+    const botD = Math.round(outer.y + outer.height - (inner.y + inner.height));
+    const leftD = Math.round(inner.x - outer.x);
+    const rightD = Math.round(outer.x + outer.width - (inner.x + inner.width));
+    if (topD > 0) guides.push({ axis: 'y', x1: iMidX, y1: outer.y, x2: iMidX, y2: inner.y, distance: topD });
+    if (botD > 0) guides.push({ axis: 'y', x1: iMidX, y1: inner.y + inner.height, x2: iMidX, y2: outer.y + outer.height, distance: botD });
+    if (leftD > 0) guides.push({ axis: 'x', x1: outer.x, y1: iMidY, x2: inner.x, y2: iMidY, distance: leftD });
+    if (rightD > 0) guides.push({ axis: 'x', x1: inner.x + inner.width, y1: iMidY, x2: outer.x + outer.width, y2: iMidY, distance: rightD });
+    return guides;
+  }
+
+  // Horizontal gap between disjoint boxes
+  if (fRight < to.x) {
+    const d = Math.round(to.x - fRight);
+    const y = Math.round((Math.max(from.y, to.y) + Math.min(fBottom, tBottom)) / 2 || fMidY);
+    if (d > 0) guides.push({ axis: 'x', x1: fRight, y1: y, x2: to.x, y2: y, distance: d });
+  } else if (tRight < from.x) {
+    const d = Math.round(from.x - tRight);
+    const y = Math.round((Math.max(from.y, to.y) + Math.min(fBottom, tBottom)) / 2 || fMidY);
+    if (d > 0) guides.push({ axis: 'x', x1: tRight, y1: y, x2: from.x, y2: y, distance: d });
+  }
+
+  // Vertical gap between disjoint boxes
+  if (fBottom < to.y) {
+    const d = Math.round(to.y - fBottom);
+    const x = Math.round((Math.max(from.x, to.x) + Math.min(fRight, tRight)) / 2 || (fMidX + tMidX) / 2);
+    if (d > 0) guides.push({ axis: 'y', x1: x, y1: fBottom, x2: x, y2: to.y, distance: d });
+  } else if (tBottom < from.y) {
+    const d = Math.round(from.y - tBottom);
+    const x = Math.round((Math.max(from.x, to.x) + Math.min(fRight, tRight)) / 2 || (fMidX + tMidX) / 2);
+    if (d > 0) guides.push({ axis: 'y', x1: x, y1: tBottom, x2: x, y2: from.y, distance: d });
+  }
+
+  // If overlapping slightly without containment, still show top/left delta
+  if (guides.length === 0) {
+    const dx = Math.round(Math.abs(to.x - from.x));
+    const dy = Math.round(Math.abs(to.y - from.y));
+    if (dx > 0) guides.push({ axis: 'x', x1: Math.min(from.x, to.x), y1: Math.min(from.y, to.y), x2: Math.max(from.x, to.x), y2: Math.min(from.y, to.y), distance: dx });
+    if (dy > 0) guides.push({ axis: 'y', x1: Math.min(from.x, to.x), y1: Math.min(from.y, to.y), x2: Math.min(from.x, to.x), y2: Math.max(from.y, to.y), distance: dy });
+  }
+  return guides;
+}
+
 export class CanvasStage {
   readonly element = document.createElement('section');
   readonly #viewportBar = document.createElement('div');
@@ -35,6 +112,7 @@ export class CanvasStage {
   readonly #frameWrap = document.createElement('div');
   readonly #iframe = document.createElement('iframe');
   readonly #gizmoLayer = document.createElement('div');
+  readonly #redlineLayer = document.createElement('div');
   readonly #hoverBox = document.createElement('div');
   readonly #hoverBadge = document.createElement('div');
   readonly #selectBox = document.createElement('div');
@@ -82,7 +160,8 @@ export class CanvasStage {
     this.#selectBadge.className = 'mi-gizmo-badge';
     this.#selectBox.append(this.#selectBadge);
 
-    this.#gizmoLayer.append(this.#hoverBox, this.#selectBox);
+    this.#redlineLayer.className = 'mi-redline-layer';
+    this.#gizmoLayer.append(this.#redlineLayer, this.#hoverBox, this.#selectBox);
     this.#frameWrap.append(this.#iframe, this.#gizmoLayer);
 
     this.#frameScaler.className = 'mi-viewport-scaler';
@@ -133,6 +212,7 @@ export class CanvasStage {
     this.#selectedNode = null;
     this.#hoverBox.hidden = true;
     this.#selectBox.hidden = true;
+    this.#redlineLayer.replaceChildren();
   }
 
   loadPreview(target: { srcdoc?: string; src?: string }, opts: { preserveSelection?: boolean } = {}): void {
@@ -177,6 +257,7 @@ export class CanvasStage {
     if (mode === 'preview') {
       this.#hoverBox.hidden = true;
       this.#selectBox.hidden = true;
+      this.#redlineLayer.replaceChildren();
       this.#banner.textContent = 'Preview Mode — interactions live (Press V to edit)';
       this.#banner.hidden = false;
     } else if (mode === 'insert') {
@@ -286,8 +367,14 @@ export class CanvasStage {
       case 'mi:hover':
         if (this.#mode === 'preview' || !data.id || !data.rect || data.id === this.#selectedNode?.id) {
           this.#hoverBox.hidden = true;
+          this.#redlineLayer.replaceChildren();
         } else {
           this.#renderBox(this.#hoverBox, this.#hoverBadge, data.rect, `<${data.tag ?? 'el'}>`);
+          if (data.altKey && this.#selectedNode) {
+            this.#renderRedlines(this.#selectedNode.rect, data.rect);
+          } else {
+            this.#redlineLayer.replaceChildren();
+          }
         }
         break;
       case 'mi:select':
@@ -317,6 +404,32 @@ export class CanvasStage {
   #formatBadge(node: SelectedNodeInfo): string {
     const shortFile = node.loc.file.split('/').pop() ?? node.loc.file;
     return `<${node.tag}> · ${shortFile}:${node.loc.line}:${node.loc.col}`;
+  }
+
+  #renderRedlines(from: DOMRectLike, to: DOMRectLike): void {
+    this.#redlineLayer.replaceChildren();
+    const guides = computeRedlineGuides(from, to);
+    for (const g of guides) {
+      const line = document.createElement('div');
+      line.className = `mi-redline-line is-${g.axis}`;
+      const label = document.createElement('span');
+      label.className = 'mi-redline-label';
+      label.textContent = `${g.distance}px`;
+      if (g.axis === 'x') {
+        line.style.left = `${g.x1}px`;
+        line.style.top = `${g.y1}px`;
+        line.style.width = `${Math.max(1, g.x2 - g.x1)}px`;
+        label.style.left = `${(g.x1 + g.x2) / 2}px`;
+        label.style.top = `${g.y1 - 16}px`;
+      } else {
+        line.style.left = `${g.x1}px`;
+        line.style.top = `${g.y1}px`;
+        line.style.height = `${Math.max(1, g.y2 - g.y1)}px`;
+        label.style.left = `${g.x1 + 6}px`;
+        label.style.top = `${(g.y1 + g.y2) / 2 - 8}px`;
+      }
+      this.#redlineLayer.append(line, label);
+    }
   }
 
   #renderBox(box: HTMLElement, badge: HTMLElement, rect: DOMRectLike, label: string): void {

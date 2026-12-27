@@ -19,7 +19,9 @@ export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
   let editingOriginalText = '';
   let previewSavedStyles = new Map();
   let lastHoverId = null;
+  let lastAltKey = false;
   let pendingHoverTarget = null;
+  let pendingHoverAlt = false;
   let hoverRaf = 0;
 
   function cancelPendingHover() {
@@ -33,16 +35,18 @@ export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
   function flushHover() {
     hoverRaf = 0;
     const target = pendingHoverTarget;
+    const altKey = pendingHoverAlt;
     pendingHoverTarget = null;
     if (mode === 'preview' || editingEl) return;
     const nextId = target && target.isConnected ? target.getAttribute('data-meinter-id') : null;
-    if (nextId === lastHoverId) return;
+    if (nextId === lastHoverId && altKey === lastAltKey) return;
     lastHoverId = nextId;
+    lastAltKey = altKey;
     if (!nextId || !target) {
-      post({ type: 'mi:hover', id: null });
+      post({ type: 'mi:hover', id: null, altKey: false });
       return;
     }
-    post({ type: 'mi:hover', id: nextId, tag: target.tagName.toLowerCase(), rect: rectOf(target) });
+    post({ type: 'mi:hover', id: nextId, tag: target.tagName.toLowerCase(), rect: rectOf(target), altKey });
   }
 
   function post(msg) {
@@ -171,10 +175,30 @@ export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
   document.addEventListener('mousemove', (e) => {
     if (mode === 'preview' || editingEl) return;
     pendingHoverTarget = findTarget(e);
+    pendingHoverAlt = Boolean(e.altKey);
     if (!hoverRaf) {
       hoverRaf = requestAnimationFrame(flushHover);
     }
   }, { passive: true });
+
+  document.addEventListener('mouseleave', () => {
+    cancelPendingHover();
+    if (lastHoverId !== null) {
+      lastHoverId = null;
+      lastAltKey = false;
+      post({ type: 'mi:hover', id: null, altKey: false });
+    }
+  });
+
+  document.addEventListener('keyup', (e) => {
+    if (e.key === 'Alt' && lastAltKey) {
+      lastAltKey = false;
+      if (lastHoverId) {
+        const el = document.querySelector('[data-meinter-id="' + CSS.escape(lastHoverId) + '"]');
+        if (el) post({ type: 'mi:hover', id: lastHoverId, tag: el.tagName.toLowerCase(), rect: rectOf(el), altKey: false });
+      }
+    }
+  });
 
   document.addEventListener('click', (e) => {
     if (mode === 'preview') return;

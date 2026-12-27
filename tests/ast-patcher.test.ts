@@ -11,6 +11,8 @@ import {
   patchHtmlText,
   patchJsxClasses,
   patchJsxText,
+  reorderHtmlNode,
+  reorderJsxNode,
 } from '../src/code-engine/ast-patcher.js';
 
 describe('ast-patcher (surgical range edits)', () => {
@@ -114,5 +116,28 @@ export function Card() {
     const rootDup = duplicateJsxNode(sampleTsx, 'src/Card.tsx', 4, 5);
     expect(rootDup.changed).toBe(false);
     expect(rootDup.skippedReason).toBe('root-element');
+  });
+
+  it('reorders sibling HTML and JSX elements cleanly and blocks invalid ancestor drops', () => {
+    const html = `<body>\n  <main>\n    <p>First</p>\n    <p>Second</p>\n  </main>\n</body>\n`;
+    const movedDown = reorderHtmlNode(html, 'index.html', 3, 5, 4, 5, 'after');
+    expect(movedDown.changed).toBe(true);
+    expect(movedDown.after.indexOf('Second')).toBeLessThan(movedDown.after.indexOf('First'));
+
+    const movedUp = reorderHtmlNode(html, 'index.html', 4, 5, 3, 5, 'before');
+    expect(movedUp.changed).toBe(true);
+    expect(movedUp.after.indexOf('Second')).toBeLessThan(movedUp.after.indexOf('First'));
+
+    const badHtml = reorderHtmlNode(html, 'index.html', 2, 3, 3, 5, 'after');
+    expect(badHtml.changed).toBe(false);
+    expect(badHtml.skippedReason).toBe('invalid-target');
+
+    const jsxMoved = reorderJsxNode(sampleTsx, 'src/Card.tsx', 5, 7, 6, 7, 'after');
+    expect(jsxMoved.changed).toBe(true);
+    expect(jsxMoved.after.indexOf('Chip')).toBeLessThan(jsxMoved.after.indexOf('Hello'));
+
+    const badJsx = reorderJsxNode(sampleTsx, 'src/Card.tsx', 4, 5, 5, 7, 'after');
+    expect(badJsx.changed).toBe(false);
+    expect(badJsx.skippedReason).toBe('root-element');
   });
 });

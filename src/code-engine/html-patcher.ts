@@ -360,3 +360,51 @@ export function duplicateHtmlNode(
   ]);
   return makePatchResult(file, source, after);
 }
+
+export function reorderHtmlNode(
+  source: string,
+  file: string,
+  dragLine: number,
+  dragCol: number,
+  targetLine: number,
+  targetCol: number,
+  position: 'before' | 'after',
+): PatchResult {
+  if (dragLine === targetLine && dragCol === targetCol) {
+    return makePatchResult(file, source, source, 'no-op');
+  }
+  const tags = scanHtmlOpenTags(source);
+  const drag = tags.find((t) => t.line === dragLine && t.col === dragCol);
+  const target = tags.find((t) => t.line === targetLine && t.col === targetCol);
+  if (!drag || !target) return makePatchResult(file, source, source, 'not-found');
+  if (PROTECTED_HTML_TAGS.has(drag.tag) || PROTECTED_HTML_TAGS.has(target.tag)) {
+    return makePatchResult(file, source, source, 'root-element');
+  }
+  const dragEnd = drag.selfClosing ? drag.openEnd : drag.closeEnd;
+  const targetEnd = target.selfClosing ? target.openEnd : target.closeEnd;
+  if (dragEnd === undefined || targetEnd === undefined) {
+    return makePatchResult(file, source, source, 'not-found');
+  }
+  // Prevent dragging an ancestor into one of its own descendants
+  if (target.openStart >= drag.openStart && targetEnd <= dragEnd) {
+    return makePatchResult(file, source, source, 'invalid-target');
+  }
+
+  const snippet = source.slice(drag.openStart, dragEnd);
+  const targetIndent = lineIndentAt(source, target.openStart);
+  const delRange = expandStandaloneDeleteRange(source, drag.openStart, dragEnd);
+  const insertAt = position === 'before' ? target.openStart : targetEnd;
+  const insertText = position === 'before'
+    ? `${snippet}\n${targetIndent}`
+    : `\n${targetIndent}${snippet}`;
+
+  if (insertAt > delRange.start && insertAt < delRange.end) {
+    return makePatchResult(file, source, source, 'invalid-target');
+  }
+
+  const after = applyRanges(source, [
+    { start: delRange.start, end: delRange.end, text: '' },
+    { start: insertAt, end: insertAt, text: insertText },
+  ]);
+  return makePatchResult(file, source, after);
+}
