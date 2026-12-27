@@ -20,7 +20,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run test --if-present -- --dir tests
+      - run: npm run typecheck
+      - run: npm test
       - run: npm run build
       - name: Create web archive and provenance
         env:
