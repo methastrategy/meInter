@@ -230,7 +230,8 @@ export type BridgeFrameToHost =
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:rect-update'; id: string; rect: DOMRectLike }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:inline-commit'; id: string; text: string }
   | { channel: 'meinter-bridge'; nonce: string; type: 'mi:waapi-state'; state: WaapiState }
-  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:audit-data'; snapshot: AuditSnapshot };
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:audit-data'; snapshot: AuditSnapshot }
+  | { channel: 'meinter-bridge'; nonce: string; type: 'mi:keydown'; key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean };
 
 export function detectFileKind(filePath: string): SourceFileKind {
   const lower = filePath.toLowerCase();

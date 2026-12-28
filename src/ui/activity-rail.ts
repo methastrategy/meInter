@@ -44,6 +44,7 @@ export function createActivityRail(opts: {
   }
 
   const layersBtn = makeRailBtn(ICON_LAYERS, 'Toggle Layers & Files panel', opts.onToggleLayers);
+  layersBtn.hidden = true;
   rail.append(layersBtn);
 
   const spacer = document.createElement('div');
@@ -62,6 +63,7 @@ export function createActivityRail(opts: {
         btn.classList.toggle('is-active', isActive);
         btn.setAttribute('aria-current', isActive ? 'page' : 'false');
       }
+      layersBtn.hidden = route !== 'editor';
     },
     setLayersOpen(open) {
       layersBtn.setAttribute('aria-pressed', String(open));

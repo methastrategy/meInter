@@ -17,6 +17,7 @@ import type {
   WaapiAction,
   WaapiState,
 } from '../code-engine/types.js';
+import { createDeviceFrame, getDeviceSpec, type DeviceFrameHandle, type DeviceId } from '../ui/device-frame.js';
 
 export const VIEWPORT_WIDTHS: Record<ViewportPresetId, number | null> = {
   mobile: 390,
@@ -35,6 +36,7 @@ export interface CanvasStageCallbacks {
   onOpenAuditTab?: () => void;
   onStatePinChange?: (config: StatePinConfig) => void;
   onSplitChange?: (enabled: boolean) => void;
+  onKeyDown?: (ev: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }) => void;
 }
 
 export interface RedlineGuide {
@@ -120,10 +122,12 @@ export class CanvasStage {
   readonly #vpLabel = document.createElement('strong');
   readonly #splitBtn = document.createElement('button');
   readonly #swapBtn = document.createElement('button');
+  readonly #frameToggleBtn = document.createElement('button');
   readonly #auditBadge = document.createElement('button');
   readonly #pinBtns = new Map<string, HTMLButtonElement>();
   readonly #canvasRow = document.createElement('div');
   readonly #frameScaler = document.createElement('div');
+  readonly #deviceFrame: DeviceFrameHandle;
   readonly #frameWrap = document.createElement('div');
   readonly #iframe = document.createElement('iframe');
   readonly #splitScaler = document.createElement('div');
@@ -144,6 +148,7 @@ export class CanvasStage {
   #viewport: ViewportPresetId = 'desktop';
   #zoom = 1;
   #autoFit = true;
+  #frameEnabled = false;
   #splitMode = false;
   #splitSwapped = false;
   #statePin: StatePinConfig = { hover: false, focus: false, reducedMotion: false, theme: 'auto', textZoom: 100 };
@@ -195,6 +200,13 @@ export class CanvasStage {
     this.#swapBtn.hidden = true;
     this.#swapBtn.addEventListener('click', () => this.swapSplitPrimary());
 
+    this.#frameToggleBtn.type = 'button';
+    this.#frameToggleBtn.className = 'mi-vp-tool-btn';
+    this.#frameToggleBtn.textContent = 'Frame';
+    this.#frameToggleBtn.title = 'Toggle Desktop / iPad / iPhone hardware bezel frame';
+    this.#frameToggleBtn.setAttribute('aria-pressed', 'false');
+    this.#frameToggleBtn.addEventListener('click', () => this.setDeviceFrameEnabled(!this.#frameEnabled));
+
     const hoverPin = makeBarBtn(':hover', 'Simulate :hover styles', () => this.setStatePin({ hover: !this.#statePin.hover }));
     const focusPin = makeBarBtn(':focus', 'Simulate :focus-visible outline', () => this.setStatePin({ focus: !this.#statePin.focus }));
     const rmPin = makeBarBtn('RM', 'Simulate prefers-reduced-motion: reduce', () => this.setStatePin({ reducedMotion: !this.#statePin.reducedMotion }));
@@ -220,6 +232,7 @@ export class CanvasStage {
     this.#viewportBar.append(
       this.#vpLabel,
       makeBarSep(),
+      this.#frameToggleBtn,
       this.#splitBtn,
       this.#swapBtn,
       makeBarSep(),
@@ -274,8 +287,16 @@ export class CanvasStage {
     this.#frameScaler.className = 'mi-viewport-scaler';
     this.#frameScaler.append(this.#frameWrap);
 
+    this.#deviceFrame = createDeviceFrame({
+      content: this.#frameScaler,
+      initialDevice: 'desktop',
+      theme: 'dark',
+      bezelEnabled: false,
+      showDesktopChrome: false,
+    });
+
     this.#canvasRow.className = 'mi-canvas-row';
-    this.#canvasRow.append(this.#splitScaler, this.#frameScaler);
+    this.#canvasRow.append(this.#splitScaler, this.#deviceFrame.element);
 
     this.#banner.className = 'mi-gizmo-banner';
     this.#banner.hidden = true;
@@ -322,6 +343,17 @@ export class CanvasStage {
     return this.#splitMode;
   }
 
+  get deviceFrameEnabled(): boolean {
+    return this.#frameEnabled;
+  }
+
+  setDeviceFrameEnabled(enabled: boolean): void {
+    this.#frameEnabled = enabled;
+    this.#frameToggleBtn.classList.toggle('is-active', enabled);
+    this.#frameToggleBtn.setAttribute('aria-pressed', String(enabled));
+    this.applyViewport();
+  }
+
   get statePin(): StatePinConfig {
     return { ...this.#statePin };
   }
@@ -353,6 +385,9 @@ export class CanvasStage {
   setStatePin(partial: Partial<StatePinConfig>): void {
     this.#statePin = { ...this.#statePin, ...partial };
     this.#syncPinButtons();
+    if (this.#statePin.theme === 'light' || this.#statePin.theme === 'dark') {
+      this.#deviceFrame.setTheme(this.#statePin.theme);
+    }
     this.#post({ channel: 'meinter-bridge', nonce: this.#nonce, type: 'mi:state-pin', config: this.#statePin }, true);
     this.#scheduleAudit(180);
     this.#callbacks.onStatePinChange?.(this.statePin);
@@ -534,6 +569,12 @@ export class CanvasStage {
     const px = VIEWPORT_WIDTHS[this.#viewport];
     const stageWidth = this.element.clientWidth > 80 ? this.element.clientWidth - 40 : (px ?? 1280);
     if (this.#splitMode) {
+      this.#canvasRow.classList.remove('is-full');
+      this.#deviceFrame.setBezelEnabled(false);
+      this.#deviceFrame.setContentSize(0);
+      this.#frameToggleBtn.disabled = true;
+      this.#frameToggleBtn.setAttribute('aria-pressed', 'false');
+      this.#frameToggleBtn.classList.remove('is-active');
       const primaryW = this.#splitSwapped ? 390 : (px ?? 1280);
       const secondaryW = this.#splitSwapped ? 1280 : 390;
       const baseH = 700;
@@ -560,9 +601,16 @@ export class CanvasStage {
     }
 
     if (px === null) {
+      this.#canvasRow.classList.add('is-full');
+      this.#deviceFrame.setBezelEnabled(false);
+      this.#deviceFrame.setContentSize(0);
+      this.#frameToggleBtn.disabled = true;
+      this.#frameToggleBtn.setAttribute('aria-pressed', 'false');
+      this.#frameToggleBtn.classList.remove('is-active');
       this.#zoom = 1;
       this.#frameScaler.style.width = '100%';
       this.#frameScaler.style.height = '100%';
+      this.#frameScaler.style.minHeight = '540px';
       this.#frameWrap.style.width = '100%';
       this.#frameWrap.style.height = '100%';
       this.#frameWrap.style.minHeight = '540px';
@@ -571,23 +619,43 @@ export class CanvasStage {
       return;
     }
 
-    const baseHeight = 700;
+    this.#canvasRow.classList.remove('is-full');
+    this.#frameToggleBtn.disabled = false;
+    this.#frameToggleBtn.setAttribute('aria-pressed', String(this.#frameEnabled));
+    this.#frameToggleBtn.classList.toggle('is-active', this.#frameEnabled);
+    this.#frameScaler.style.minHeight = '';
+    const deviceId: DeviceId = this.#viewport === 'mobile' ? 'mobile' : this.#viewport === 'tablet' ? 'tablet' : 'desktop';
+    const spec = getDeviceSpec(deviceId);
+    const useBezel = this.#frameEnabled;
+    this.#deviceFrame.setDevice(deviceId);
+    this.#deviceFrame.setBezelEnabled(useBezel);
+
+    const baseHeight = useBezel ? spec.height : 700;
+    const padX = useBezel ? spec.bezelX + 8 : 0;
+    const padY = useBezel ? spec.bezelY + 56 : 0;
     let effectiveZoom = this.#zoom;
     let isFit = false;
     if (this.#autoFit) {
-      const avail = stageWidth;
-      effectiveZoom = Math.max(0.35, Math.min(1, Math.floor((avail / px) * 100) / 100));
+      const availW = Math.max(180, stageWidth - padX);
+      const scaleW = availW / px;
+      const availH = this.element.clientHeight > 220 ? Math.max(200, this.element.clientHeight - 40 - padY) : 9999;
+      const scaleH = useBezel ? availH / baseHeight : 1;
+      effectiveZoom = Math.max(0.3, Math.min(1, Math.floor(Math.min(scaleW, scaleH) * 100) / 100));
       isFit = effectiveZoom < 0.99;
       this.#zoom = effectiveZoom;
     }
 
+    const dispW = Math.round(px * effectiveZoom);
+    const dispH = Math.round(baseHeight * effectiveZoom);
     this.#frameWrap.style.width = `${px}px`;
     this.#frameWrap.style.height = `${baseHeight}px`;
     this.#frameWrap.style.minHeight = '';
     this.#frameWrap.style.transform = effectiveZoom === 1 ? '' : `scale(${effectiveZoom})`;
-    this.#frameScaler.style.width = `${Math.round(px * effectiveZoom)}px`;
-    this.#frameScaler.style.height = `${Math.round(baseHeight * effectiveZoom)}px`;
-    this.#vpLabel.textContent = `${px}px · ${Math.round(effectiveZoom * 100)}%${isFit ? ' Fit' : ''}`;
+    this.#frameScaler.style.width = `${dispW}px`;
+    this.#frameScaler.style.height = `${dispH}px`;
+    this.#deviceFrame.setContentSize(useBezel ? dispW : 0);
+    this.#vpLabel.textContent = `${px} · ${Math.round(effectiveZoom * 100)}%`;
+    this.#vpLabel.title = `${useBezel ? `${spec.label} · ` : ''}${px}×${baseHeight} · ${Math.round(effectiveZoom * 100)}%${isFit ? ' Fit' : ''}`;
   }
 
   selectById(id: string | null): void {
@@ -696,6 +764,17 @@ export class CanvasStage {
         break;
       case 'mi:inline-commit':
         this.#callbacks.onInlineCommit(data.id, data.text);
+        break;
+      case 'mi:keydown':
+        if (typeof data.key === 'string') {
+          this.#callbacks.onKeyDown?.({
+            key: data.key,
+            ctrlKey: Boolean(data.ctrlKey),
+            metaKey: Boolean(data.metaKey),
+            shiftKey: Boolean(data.shiftKey),
+            altKey: Boolean(data.altKey),
+          });
+        }
         break;
     }
   }

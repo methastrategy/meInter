@@ -66,7 +66,7 @@ import {
   type MenuEntry,
   type ShuffleAxisLocks,
 } from './header-bar.js';
-import { HomeView, recordRecentWorkspace } from './home-view.js';
+import { HomeView, recordRecentWorkspace, removeRecentWorkspace } from './home-view.js';
 import { openModal, showToast } from './modals.js';
 import {
   applyPaneLayoutVars,
@@ -204,6 +204,7 @@ export class MeInterApp {
         this.#inspector.setTab('audit');
         this.#stage.requestAudit();
       },
+      onKeyDown: (ev) => this.#handleShortcut(ev, false),
     });
 
     this.#codeDrawer = new CodeDrawer({
@@ -507,7 +508,10 @@ export class MeInterApp {
   async #deleteSavedProject(id: string): Promise<void> {
     try {
       const store = await loadProjectStore();
+      const list = await store.listProjects();
+      const target = list.find((p) => p.id === id);
       await store.deleteProject(id);
+      removeRecentWorkspace(id, undefined, target ? { name: target.name, entryFile: target.entryFile } : undefined);
       await this.#refreshProjectList();
       showToast('Deleted project from library', 'info');
     } catch (err) {
@@ -1906,74 +1910,78 @@ export class MeInterApp {
     void import('./command-palette.js').then(({ openCommandPalette }) => openCommandPalette(cmds));
   }
 
+  #handleShortcut(
+    e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; preventDefault?: () => void },
+    typing: boolean,
+  ): void {
+    const mod = e.ctrlKey || e.metaKey;
+    const lower = e.key.toLowerCase();
+
+    if (e.key === 'Escape') {
+      const openPopups = document.querySelectorAll('.mi-menu-popup:not([hidden])');
+      if (openPopups.length > 0) {
+        openPopups.forEach((el) => { (el as HTMLElement).hidden = true; });
+        document.querySelectorAll('[aria-expanded="true"]').forEach((el) => el.setAttribute('aria-expanded', 'false'));
+        return;
+      }
+      if (!typing && this.#route === 'editor') {
+        if (this.#stage.mode !== 'select') this.#setToolMode('select');
+        else if (this.#selectedNode) {
+          this.#selectedNode = null;
+          this.#stage.clearSelection();
+          this.#treePanel.setSelectedId(null);
+          this.#inspector.setNode(null);
+          this.#updateStatus();
+        }
+      }
+      return;
+    }
+
+    if (mod && lower === 'k') { e.preventDefault?.(); this.openPalette(); return; }
+    if (mod && lower === 'o') { e.preventDefault?.(); this.#openConnect('attach'); return; }
+    if (mod && lower === 's' && !typing) { e.preventDefault?.(); void this.#downloadActiveFile(); return; }
+    if (mod && e.shiftKey && lower === 'c') { e.preventDefault?.(); void this.#copyAiContext(); return; }
+    if (mod && e.shiftKey && lower === 'e') { e.preventDefault?.(); this.#openExportModal(); return; }
+    if (mod && e.shiftKey && lower === 'a') { e.preventDefault?.(); this.navigate('editor'); this.#inspector.setTab('audit'); this.#stage.requestAudit(); return; }
+    if (mod && e.shiftKey && lower === 'm') { e.preventDefault?.(); this.navigate('editor'); this.#inspector.setTab('motion'); return; }
+    if (mod && e.key === '\\') { e.preventDefault?.(); this.toggleLayersDock(); return; }
+    if (mod && e.key === '`') { e.preventDefault?.(); this.#codeDrawer.toggle(); return; }
+    if (typing) return;
+
+    if (mod && lower === 'z' && !e.shiftKey) { e.preventDefault?.(); void this.#undo(); return; }
+    if (mod && ((e.shiftKey && lower === 'z') || lower === 'y')) { e.preventDefault?.(); void this.#redo(); return; }
+    if (this.#route !== 'editor') return;
+
+    if (mod && lower === 'd') { e.preventDefault?.(); void this.#duplicateSelected(); return; }
+    if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault?.(); this.#stage.setZoom(this.#stage.zoom + 0.1); this.#updateStatus(); return; }
+    if (mod && e.key === '-') { e.preventDefault?.(); this.#stage.setZoom(this.#stage.zoom - 0.1); this.#updateStatus(); return; }
+    if (mod && e.key === '0') { e.preventDefault?.(); this.#stage.setZoom(1); this.#updateStatus(); return; }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && this.#selectedNode) {
+      e.preventDefault?.();
+      void this.#deleteSelected();
+      return;
+    }
+    if (e.key === '?') { this.navigate('shortcuts'); return; }
+    if (lower === 'v') this.#setToolMode('select');
+    else if (lower === 'i') this.#setToolMode('insert');
+    else if (lower === 'p') this.#setToolMode('preview');
+    else if (lower === 'r' && !mod && !e.altKey) void this.#shuffleStyle(this.#header.getShuffleLocks());
+    else if (e.altKey && e.key === '1') this.#setViewport('mobile');
+    else if (e.altKey && e.key === '2') this.#setViewport('tablet');
+    else if (e.altKey && e.key === '3') this.#setViewport('desktop');
+    else if (e.altKey && e.key === '4') this.#setViewport('full');
+    else if (e.shiftKey && e.key === '0') { this.#stage.setZoom(1); this.#updateStatus(); }
+  }
+
   #bindGlobalShortcuts(): void {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const typing = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
-      const mod = e.ctrlKey || e.metaKey;
-
-      if (mod && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        this.openPalette();
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        this.#openConnect('attach');
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 's' && !typing) {
-        e.preventDefault();
-        void this.#downloadActiveFile();
-        return;
-      }
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'c') {
-        e.preventDefault();
-        void this.#copyAiContext();
-        return;
-      }
-      if (mod && e.key === '\\') {
-        e.preventDefault();
-        this.toggleLayersDock();
-        return;
-      }
-      if (mod && e.key === '`') {
-        e.preventDefault();
-        this.#codeDrawer.toggle();
-        return;
-      }
-      if (typing) return;
-      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        void this.#undo();
-        return;
-      }
-      if (mod && ((e.shiftKey && e.key.toLowerCase() === 'z') || e.key.toLowerCase() === 'y')) {
-        e.preventDefault();
-        void this.#redo();
-        return;
-      }
-      if (this.#route !== 'editor') return;
-      if (mod && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        void this.#duplicateSelected();
-        return;
-      }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && this.#selectedNode) {
-        e.preventDefault();
-        void this.#deleteSelected();
-        return;
-      }
-      const lower = e.key.toLowerCase();
-      if (lower === 'v') this.#setToolMode('select');
-      else if (lower === 'i') this.#setToolMode('insert');
-      else if (lower === 'p') this.#setToolMode('preview');
-      else if (lower === 'r' && !mod && !e.altKey) void this.#shuffleStyle(this.#header.getShuffleLocks());
-      else if (e.altKey && e.key === '1') this.#setViewport('mobile');
-      else if (e.altKey && e.key === '2') this.#setViewport('tablet');
-      else if (e.altKey && e.key === '3') this.#setViewport('desktop');
-      else if (e.altKey && e.key === '4') this.#setViewport('full');
-      else if (e.shiftKey && e.key === '0') this.#stage.setZoom(1);
+      const typing = Boolean(target && (
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable ||
+        (target.tagName === 'INPUT' && !/^(range|color|checkbox|radio|button)$/i.test((target as HTMLInputElement).type))
+      ));
+      this.#handleShortcut(e, typing);
     };
     window.addEventListener('keydown', onKey);
     this.#cleanups.push(() => window.removeEventListener('keydown', onKey));

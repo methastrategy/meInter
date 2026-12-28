@@ -60,6 +60,7 @@ describe('instrumentation', () => {
     expect(script).toContain('mi:waapi-control');
     expect(script).toContain('mi:state-pin');
     expect(script).toContain('mi:request-audit');
+    expect(script).toContain('mi:keydown');
     expect(script).toContain('document.getAnimations');
   });
 });

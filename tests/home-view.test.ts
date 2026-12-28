@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { getStarterTemplate, STARTER_TEMPLATES } from '../src/code-engine/templates.js';
-import { loadRecentWorkspaces, RECENT_STORAGE_KEY, recordRecentWorkspace } from '../src/ui/home-view.js';
+import {
+  loadRecentWorkspaces,
+  RECENT_STORAGE_KEY,
+  recordRecentWorkspace,
+  removeRecentWorkspace,
+} from '../src/ui/home-view.js';
 
 function memoryStorage() {
   const map = new Map<string, string>();
@@ -34,5 +39,17 @@ describe('home-view & builder starters', () => {
     expect(list[0].name).toBe('Hero v2');
     expect(list[1].name).toBe('MyApp');
     expect(storage.dump(RECENT_STORAGE_KEY)).toBeTruthy();
+  });
+
+  it('removes recent workspaces by id or fallback name/entryFile match', () => {
+    const storage = memoryStorage();
+    recordRecentWorkspace({ id: 'vfs:html-hero', name: 'Darkroom Landing', mode: 'builder', entryFile: 'index.html', updatedAt: 100 }, storage);
+    recordRecentWorkspace({ id: 'repo:app', name: 'MyApp', mode: 'code-first', entryFile: 'src/App.tsx', updatedAt: 200 }, storage);
+
+    const afterFallback = removeRecentWorkspace('proj-123', storage, { name: 'Darkroom Landing', entryFile: 'index.html' });
+    expect(afterFallback.map((x) => x.id)).toEqual(['repo:app']);
+
+    const afterId = removeRecentWorkspace('repo:app', storage);
+    expect(afterId).toEqual([]);
   });
 });

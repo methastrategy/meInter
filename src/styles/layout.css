@@ -14,66 +14,75 @@
 .mi-app.is-full-viewport {
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
 }
 
-/* Zone 1: Unified 40px Frameless Header Bar */
+/* Zone 1: Unified 44px Frameless Header Bar (collision-free Flexbox) */
 .mi-header {
   height: var(--header-h);
   flex-shrink: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 0 0 10px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px;
   background: var(--bg-header);
   border-bottom: 1px solid var(--border-hairline);
-  z-index: 40;
+  z-index: 60;
+  position: relative;
+}
+
+.mi-header.has-win-controls {
+  padding-right: 0;
 }
 
 .mi-header-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  flex: 1 1 0;
   min-width: 0;
+}
+
+.mi-menu-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .mi-brand {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-family: var(--font-display);
   font-weight: 700;
   font-size: 13px;
+  letter-spacing: -0.01em;
   color: var(--ink-primary);
   white-space: nowrap;
-  padding-right: 4px;
+  padding-right: 2px;
+  flex-shrink: 0;
 }
 
 .mi-brand-mark {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  background: var(--accent-chalk);
-  color: var(--bg-stage);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: #f5f1e1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
-  font-weight: 800;
-  font-family: var(--font-display);
-  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
 }
 
-.mi-brand-mark::after {
-  content: '';
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--accent-lime);
-  border: 1.5px solid var(--bg-header);
+.mi-brand-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .mi-sep-v {
@@ -85,6 +94,7 @@
 
 .mi-proj-title {
   font-size: 12px;
+  font-weight: 500;
   color: var(--ink-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -103,25 +113,63 @@
 .mi-header-center {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-md);
-  padding: 2px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
-.mi-header-center.is-hidden {
-  visibility: hidden;
-  pointer-events: none;
+.mi-header-center.is-hidden,
+.mi-header-center[hidden] {
+  display: none;
 }
 
 .mi-header-right {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 5px;
+  gap: 6px;
+  flex: 1 1 0;
   height: 100%;
   min-width: 0;
+}
+
+.mi-hdr-icon-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1080px) {
+  .mi-header-center {
+    gap: 5px;
+  }
+  .mi-proj-title {
+    max-width: 140px;
+  }
+}
+
+@media (max-width: 900px) {
+  .mi-hdr-hide-sm {
+    display: none;
+  }
+  .mi-proj-title,
+  .mi-dirty-dot {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .mi-header {
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .mi-header-left,
+  .mi-header-right {
+    flex: 0 1 auto;
+  }
+  .mi-hdr-label {
+    display: none;
+  }
 }
 
 /* Native / Simulated Window Controls */

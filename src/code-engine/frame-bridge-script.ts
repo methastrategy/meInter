@@ -577,13 +577,39 @@ export function getFrameBridgeScript(nonce: string, hostOrigin = '*'): string {
   }, true);
 
   document.addEventListener('keydown', (e) => {
-    if (!editingEl) return;
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      finishInlineEdit(true);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      finishInlineEdit(false);
+    if (editingEl) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        finishInlineEdit(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        finishInlineEdit(false);
+      }
+      return;
+    }
+    const t = e.target;
+    const isField = Boolean(t && t instanceof Element && (
+      t.tagName === 'TEXTAREA' ||
+      t.tagName === 'SELECT' ||
+      (t.tagName === 'INPUT' && !/^(range|color|checkbox|radio|button)$/i.test(t.getAttribute('type') || 'text')) ||
+      t.getAttribute('contenteditable') === 'true'
+    ));
+    const mod = e.ctrlKey || e.metaKey;
+    const lower = (e.key || '').toLowerCase();
+    const isBt = e.key === String.fromCharCode(96);
+    const isHostMod = mod && (isBt || ['z', 'y', 's', 'k', 'o', 'd', '\\\\', '=', '+', '-', '0', 'c', 'e', 'a', 'm'].includes(lower));
+    if (isHostMod) {
+      if (isField && !(lower === 'k' || lower === 's' || isBt)) return;
+      if (isBt || ['z', 'y', 's', 'k', 'o', 'd', '\\\\', '=', '+', '-', '0'].includes(lower)) e.preventDefault();
+      if (e.shiftKey && ['c', 'e', 'a', 'm', 'z'].includes(lower)) e.preventDefault();
+      post({ type: 'mi:keydown', key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey });
+      return;
+    }
+    if (isField || mode === 'preview') return;
+    if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'Escape' || e.key === '?' ||
+        ['v', 'i', 'p', 'r'].includes(lower) || (e.altKey && ['1', '2', '3', '4'].includes(e.key)) || (e.shiftKey && e.key === '0')) {
+      if (e.key === 'Backspace' || e.key === 'Delete') e.preventDefault();
+      post({ type: 'mi:keydown', key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey });
     }
   }, true);
 

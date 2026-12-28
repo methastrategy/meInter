@@ -59,6 +59,13 @@ export interface HeaderBarHandle {
   getShuffleLocks: () => ShuffleAxisLocks;
 }
 
+const svg16 = (d: string) =>
+  `<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICON_UNDO = svg16('<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h6.5a4 4 0 0 1 0 8H7"/>');
+const ICON_REDO = svg16('<path d="m10.5 3.5 3 3-3 3"/><path d="M13.5 6.5H7a4 4 0 0 0 0 8h2"/>');
+const ICON_SHUFFLE = svg16('<path d="M2 4.5h2.5l7 7H14"/><path d="M11.5 2.5 14 4.5l-2.5 2"/><path d="M2 11.5h2.5l2-2"/><path d="M9.5 6.5l2-2H14"/><path d="M11.5 9.5 14 11.5l-2.5 2"/>');
+const ICON_SPARK = svg16('<path d="M8 2v2.2M8 11.8V14M2 8h2.2M11.8 8H14M4 4l1.5 1.5M10.5 10.5 12 12M12 4l-1.5 1.5M5.5 10.5 4 12"/>');
+
 const TOOL_ITEMS: ReadonlyArray<{ id: EditorToolMode; label: string; key: string }> = [
   { id: 'select', label: 'Select', key: 'V' },
   { id: 'insert', label: 'Insert', key: 'I' },
@@ -77,7 +84,7 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   header.className = 'mi-header';
   header.setAttribute('data-tauri-drag-region', 'true');
 
-  // Left: Brand + Menus + Title + Mode badge
+  // Left: Brand + Menus + Project Title (mode badge removed per UX request)
   const left = document.createElement('div');
   left.className = 'mi-header-left';
   left.setAttribute('data-tauri-drag-region', 'true');
@@ -85,17 +92,16 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   const brand = document.createElement('span');
   brand.className = 'mi-brand';
   brand.setAttribute('data-tauri-drag-region', 'true');
-  brand.innerHTML = `<span class="mi-brand-mark">m</span><span>meInter</span>`;
+  brand.innerHTML = `<span class="mi-brand-mark"><img src="./branding/meinter.png" alt="" width="24" height="24" decoding="async" /></span><span>meInter</span>`;
 
+  const menuGroup = document.createElement('div');
+  menuGroup.className = 'mi-menu-bar';
   const fileMenu = buildDropdownMenu('File', actions.fileMenu);
   const editMenu = buildDropdownMenu('Edit', actions.editMenu);
+  menuGroup.append(fileMenu.wrap, editMenu.wrap);
 
   const sep = document.createElement('span');
-  sep.className = 'mi-sep-v';
-
-  const modeBadge = document.createElement('span');
-  modeBadge.className = 'mi-mode-badge';
-  modeBadge.textContent = 'Builder';
+  sep.className = 'mi-sep-v mi-hdr-hide-sm';
 
   const titleEl = document.createElement('span');
   titleEl.className = 'mi-proj-title';
@@ -107,7 +113,7 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   dirtyDot.title = 'Unsaved edits';
   dirtyDot.hidden = true;
 
-  left.append(brand, fileMenu.wrap, editMenu.wrap, sep, modeBadge, titleEl, dirtyDot);
+  left.append(brand, menuGroup, sep, titleEl, dirtyDot);
 
   // Center: Tool mode pills + Viewport presets
   const center = document.createElement('div');
@@ -149,19 +155,26 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   right.className = 'mi-header-right';
   right.setAttribute('data-tauri-drag-region', 'true');
 
+  const historyGroup = document.createElement('div');
+  historyGroup.className = 'mi-hdr-icon-group';
+
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
-  undoBtn.className = 'mi-btn mi-btn-ghost mi-btn-sm';
-  undoBtn.textContent = 'Undo';
+  undoBtn.className = 'mi-btn mi-btn-ghost mi-btn-icon';
   undoBtn.title = 'Undo (Ctrl+Z)';
+  undoBtn.setAttribute('aria-label', 'Undo');
+  undoBtn.innerHTML = ICON_UNDO;
   undoBtn.addEventListener('click', actions.onUndo);
 
   const redoBtn = document.createElement('button');
   redoBtn.type = 'button';
-  redoBtn.className = 'mi-btn mi-btn-ghost mi-btn-sm';
-  redoBtn.textContent = 'Redo';
+  redoBtn.className = 'mi-btn mi-btn-ghost mi-btn-icon';
   redoBtn.title = 'Redo (Ctrl+Shift+Z)';
+  redoBtn.setAttribute('aria-label', 'Redo');
+  redoBtn.innerHTML = ICON_REDO;
   redoBtn.addEventListener('click', actions.onRedo);
+
+  historyGroup.append(undoBtn, redoBtn);
 
   const shuffleLocks: ShuffleAxisLocks = { palette: false, font: false, radius: false, spacing: false };
   const shuffleWrap = document.createElement('div');
@@ -169,11 +182,11 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
 
   const shuffleBtn = document.createElement('button');
   shuffleBtn.type = 'button';
-  shuffleBtn.className = 'mi-btn mi-btn-secondary mi-btn-sm';
-  shuffleBtn.textContent = 'Shuffle';
+  shuffleBtn.className = 'mi-btn mi-btn-secondary mi-btn-hdr';
   shuffleBtn.title = 'Style Shuffle Deck (R)';
   shuffleBtn.setAttribute('aria-haspopup', 'dialog');
   shuffleBtn.setAttribute('aria-expanded', 'false');
+  shuffleBtn.innerHTML = `${ICON_SHUFFLE}<span class="mi-hdr-label">Shuffle</span>`;
 
   const shufflePop = document.createElement('div');
   shufflePop.className = 'mi-menu-popup mi-shuffle-popover';
@@ -263,15 +276,16 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
 
   const paletteBtn = document.createElement('button');
   paletteBtn.type = 'button';
-  paletteBtn.className = 'mi-btn mi-btn-secondary mi-btn-sm';
-  paletteBtn.textContent = 'Ctrl+K';
+  paletteBtn.className = 'mi-cmd-trigger mi-hdr-hide-sm';
   paletteBtn.title = 'Command Palette (Ctrl+K)';
+  paletteBtn.setAttribute('aria-label', 'Command Palette');
+  paletteBtn.innerHTML = `<span>Cmd</span><kbd>Ctrl+K</kbd>`;
   paletteBtn.addEventListener('click', actions.onOpenPalette);
 
   const aiBtn = document.createElement('button');
   aiBtn.type = 'button';
-  aiBtn.className = 'mi-btn mi-btn-primary mi-btn-sm';
-  aiBtn.textContent = actions.onOpenAiModal ? 'AI / MCP' : 'AI Context';
+  aiBtn.className = 'mi-btn mi-btn-primary mi-btn-hdr';
+  aiBtn.innerHTML = `${ICON_SPARK}<span>${actions.onOpenAiModal ? 'AI / MCP' : 'AI Context'}</span>`;
   aiBtn.title = actions.onOpenAiModal
     ? 'Open AI & MCP Studio (Wizard, Context, BYOK)'
     : 'Copy AI Context for selected node (Ctrl+Shift+C)';
@@ -280,6 +294,9 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
     else actions.onCopyAiContext();
   });
 
+  const rightSep = document.createElement('span');
+  rightSep.className = 'mi-sep-v mi-hdr-hide-sm';
+
   const winSep = document.createElement('span');
   winSep.className = 'mi-sep-v';
 
@@ -287,7 +304,7 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
   const maxBtn = makeWinBtn('Maximize', ICON_WIN_MAX, actions.onToggleMaximize);
   const closeBtn = makeWinBtn('Close', ICON_WIN_CLOSE, actions.onClose, 'is-close');
 
-  right.append(undoBtn, redoBtn, shuffleWrap, paletteBtn, aiBtn, winSep, minBtn, maxBtn, closeBtn);
+  right.append(historyGroup, rightSep, shuffleWrap, paletteBtn, aiBtn, winSep, minBtn, maxBtn, closeBtn);
   header.append(left, center, right);
 
   return {
@@ -296,8 +313,8 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
       titleEl.textContent = title;
       dirtyDot.hidden = !dirty;
     },
-    setModeBadge(mode) {
-      modeBadge.textContent = mode === 'builder' ? 'Builder' : 'Code-First';
+    setModeBadge(_mode) {
+      // Removed from header bar per UX direction; kept for interface compatibility.
     },
     setMaximized(maximized) {
       maxBtn.innerHTML = maximized ? ICON_WIN_RESTORE : ICON_WIN_MAX;
@@ -305,6 +322,7 @@ export function createHeaderBar(actions: HeaderBarActions): HeaderBarHandle {
       maxBtn.setAttribute('aria-label', maxBtn.title);
     },
     setWindowControlsVisible(visible) {
+      header.classList.toggle('has-win-controls', visible);
       winSep.hidden = !visible;
       minBtn.hidden = !visible;
       maxBtn.hidden = !visible;
