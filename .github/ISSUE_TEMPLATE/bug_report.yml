@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in meInter
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug! Please include enough detail to reproduce it cleanly.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / Mode
+      options:
+        - Windows Desktop (Tauri)
+        - Web Studio (Browser VFS)
+        - Local Folder (File System Access)
+        - Local Daemon + Vite Plugin
+        - MCP Server (@meinter/mcp)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: v2.4.1
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console Errors / Screenshots (optional)
+      render: text
