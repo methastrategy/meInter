@@ -11,14 +11,14 @@
   <p>
     <a href="https://github.com/methastrategy/meInter/releases/tag/v2.4.1"><img src="https://img.shields.io/badge/release-v2.4.1-a3e635?style=flat-square&labelColor=111215" alt="Release v2.4.1" /></a>
     <a href="https://github.com/methastrategy/meInter/releases/download/v2.4.1/meInter_2.4.1_x64-setup.exe"><img src="https://img.shields.io/badge/Windows-x64_Setup_(2.8_MB)-e4e4e7?style=flat-square&labelColor=111215" alt="Windows Installer" /></a>
-    <a href="https://github.com/methastrategy/meInter/releases/tag/web-v2.4.1"><img src="https://img.shields.io/badge/Web_Build-web--v2.4.1-38bdf8?style=flat-square&labelColor=111215" alt="Web Build" /></a>
+    <a href="https://meapps.vercel.app/meinter/"><img src="https://img.shields.io/badge/Web_Studio-Open_App-38bdf8?style=flat-square&labelColor=111215" alt="Open Web Studio" /></a>
     <a href="SECURITY.md"><img src="https://img.shields.io/badge/privacy-100%25_local-10b981?style=flat-square&labelColor=111215" alt="100% Local" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-a1a1aa?style=flat-square&labelColor=111215" alt="MIT License" /></a>
   </p>
   <p>
-    <a href="https://github.com/methastrategy/meInter/releases/download/v2.4.1/meInter_2.4.1_x64-setup.exe"><strong>Download for Windows</strong></a>
+    <a href="https://meapps.vercel.app/meinter/"><strong>Open Web Studio</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="https://github.com/methastrategy/meInter/releases/tag/web-v2.4.1">Web Build</a>
+    <a href="https://github.com/methastrategy/meInter/releases/download/v2.4.1/meInter_2.4.1_x64-setup.exe">Download for Windows</a>
     &nbsp;&middot;&nbsp;
     <a href="#quick-start">Quick Start</a>
     &nbsp;&middot;&nbsp;
