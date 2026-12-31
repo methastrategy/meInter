@@ -1,8 +1,12 @@
+<p align="center">
+  <img src="./.github/assets/social-preview.jpg" alt="meInter — Visual Builder &amp; Code-First UI Editor" width="100%" />
+</p>
+
 <div align="center">
-  <img src="./public/branding/meinter.png" alt="meInter Logo" width="76" height="76" />
-  <h1>meInter</h1>
-  <p><strong>Hybrid Visual Builder &amp; Code-First UI Editor</strong></p>
-  <p>Edit UI visually on a live responsive stage and write surgical patches straight to real HTML, TSX, and Tailwind source files — 100% local.</p>
+  <p>
+    <img src="./public/branding/meinter.png" alt="meInter Logo" width="28" height="28" align="absmiddle" />
+    &nbsp;<strong>meInter</strong> — Hybrid Visual Builder &amp; Code-First UI Editor
+  </p>
   <p>แก้ไข UI บนพรีวิวสดและเขียนแพตช์ลงไฟล์ HTML, TSX และ Tailwind จริงในเครื่อง 100%</p>
   <p>
     <a href="https://github.com/methastrategy/meInter/releases/tag/v2.4.1"><img src="https://img.shields.io/badge/release-v2.4.1-a3e635?style=flat-square&labelColor=111215" alt="Release v2.4.1" /></a>
